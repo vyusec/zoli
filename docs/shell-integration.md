@@ -31,7 +31,7 @@ Install and uninstall rules:
 
 ## CI mode
 
-`zoli shims install --ci` creates `$ZOLI_HOME/shims/bin/`, with one executable shim per program, and prints the directory to prepend to `PATH`. When `$GITHUB_PATH` is present, Zoli appends the directory once. PATH shims cover scripts, Makefiles and tools that never load an rc file. The Phase 4 GitHub Actions recipe uses this mode.
+`zoli shims install --ci` creates `$ZOLI_HOME/shims/bin/`, with one executable shim per program, and prints the directory to prepend to `PATH`. When `$GITHUB_PATH` is present, Zoli appends the directory once. PATH shims cover scripts, Makefiles and tools that never load an rc file. The Phase 4 GitHub Actions recipe in [install.md](install.md#github-actions-recipe) uses this mode, after the checksum-pinned installer and before `zoli update`/`zoli doctor`; `make ci-recipe-test` simulates that recipe locally.
 
 `zoli shims uninstall --ci` removes only the known shim files and removes the directory when it becomes empty.
 
@@ -50,4 +50,4 @@ Install and uninstall rules:
 
 ## Uninstall
 
-`zoli shims uninstall --shell <sh>` removes the marked block (or the fish file) and the generated snippet. `zoli shims uninstall --ci` removes the PATH shim directory's known files. Uninstall never touches anything outside Zoli's markers or files.
+`zoli shims uninstall --shell <sh>` removes the marked block (or the fish file) and the generated snippet. `zoli shims uninstall --ci` removes the PATH shim directory's known files. Uninstall never touches anything outside Zoli's markers or files. To remove the binary as well, use `install.sh --uninstall` (see [install.md](install.md#uninstall)), which runs these shim uninstalls first and keeps config/audit/cache unless `--purge` is given.

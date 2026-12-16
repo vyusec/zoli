@@ -2,13 +2,31 @@
 
 An install-time package firewall. Zoli is being built to wrap `npm` and related package managers, check resolved package versions against the signed [Zoli intel feed](https://github.com/vyusec/intel-feed), inspect package contents locally, and block disallowed artifacts before they reach the package manager or their install scripts run.
 
-- **One Rust binary.** No Node.js, Python or Go runtime, and no intelligence-service account. Static Linux release builds are a later gate.
+- **One Rust binary.** No Node.js, Python or Go runtime, and no intelligence-service account. Releases are static Linux musl (x86_64) and macOS (x86_64/arm64) archives, checksum-pinned per release.
 - **Local verdicts.** Lookups use a verified local copy of the feed, so installs never reveal your dependencies to a service.
 - **Fails closed.** No error path, stale state or unimplemented command ever allows an install silently.
 
 ## Status
 
-**Phase 0 complete. Phase 1 implemented and validated locally. Phase 2 (npm guard) implemented and validated locally and on hosted Linux/macOS CI on 20 November 2026.** Working commands verify and cache the signed feed, check exact npm identities, inspect local archives, assess npm lockfile dependencies, and guard locked and ad-hoc npm installation plus `npx`. Live HTTPS delivery, Rust/Go cache agreement and one hosted lookup were verified against a degraded feed; healthy-source acceptance remains pending, and hosted CI is green ([run](https://github.com/vyusec/zoli/actions/runs/44621477457)). Phase 2 now implements guarded `npm ci`, `npm install`, `npx`, interactive/CI shims and `doctor`. `serve` and non-npm managers still refuse operation, and Phase 3 is complete locally, including guarded pip, uv, Poetry and pipx installation. See [progress](docs/progress.md) and [validation](docs/validation.md#phase-2-completion--20-november-2026).
+**Phase 0 complete. Phase 1 implemented and validated locally. Phase 2 (npm guard) implemented and validated locally and on hosted Linux/macOS CI on 20 November 2026.** Working commands verify and cache the signed feed, check exact npm identities, inspect local archives, assess npm lockfile dependencies, and guard locked and ad-hoc npm installation plus `npx`. Live HTTPS delivery, Rust/Go cache agreement and one hosted lookup were verified against a degraded feed; healthy-source acceptance remains pending, and hosted CI is green ([run](https://github.com/vyusec/zoli/actions/runs/44621477457)). Phase 2 now implements guarded `npm ci`, `npm install`, `npx`, interactive/CI shims and `doctor`. `serve` and unsupported managers still refuse operation. Phase 3 is complete locally, including guarded pip, uv, Poetry and pipx installation, and Phase 4 (checksum-pinned installer, release matrix, CI recipe, uninstall) is implemented and locally validated for the static Linux musl target; the hosted release workflow and macOS release builds remain unexecuted until a tag is pushed. See [progress](docs/progress.md) and [validation](docs/validation.md#phase-2-completion--20-november-2026).
+
+## Install
+
+Releases publish one archive per target plus `install.sh` and `SHA256SUMS` at immutable versioned URLs. The installer requires an exact version (never `latest`), verifies the archive SHA-256 before extracting, and refuses unsupported platforms, checksum mismatches and foreign binaries. It writes a feed config only from explicit `--feed-url`/`--feed-key` values and never overwrites an existing config silently.
+
+```sh
+VERSION=0.1.0
+curl -fsSLO "https://github.com/vyusec/zoli/releases/download/v$VERSION/install.sh"
+curl -fsSLO "https://github.com/vyusec/zoli/releases/download/v$VERSION/SHA256SUMS"
+grep ' install.sh$' SHA256SUMS | sha256sum --check -
+sh install.sh --version "$VERSION" \
+  --feed-url https://feed.example.org/feed \
+  --feed-key '<base64 Ed25519 public key>'
+zoli shims install --shell bash
+zoli update && zoli doctor
+```
+
+See [install, CI recipe and uninstall](docs/install.md) for the GitHub Actions recipe, checksum pinning in automation, and `install.sh --uninstall [--purge]`.
 
 ## Assess packages
 
@@ -100,6 +118,9 @@ make build        # cargo build --workspace --locked
 make test
 make ci           # fmt-check, fixture provenance, clippy -D warnings, cargo-deny, build, test
 make npm-guard-container # Linux Docker gate; no external network or host mounts
+make package VERSION=0.1.0 TARGET=x86_64-unknown-linux-musl # release archive + SHA256SUMS in dist/
+make installer-test      # offline installer gate (fixture archives)
+make ci-recipe-test      # local simulation of the GitHub Actions recipe
 ```
 
 `make deny` needs `cargo install --locked cargo-deny@0.20.2`.
@@ -123,6 +144,7 @@ testdata/      conformance/ (Go-generated), mock-registry/, fixtures/
 ## Documentation
 
 - [Architecture](docs/architecture.md)
+- [Install, CI recipe and uninstall](docs/install.md)
 - [Roadmap](docs/roadmap.md), [progress](docs/progress.md), [validation](docs/validation.md)
 - [Threat model](docs/threat-model.md)
 - [Configuration](docs/configuration.md), [shell integration](docs/shell-integration.md)

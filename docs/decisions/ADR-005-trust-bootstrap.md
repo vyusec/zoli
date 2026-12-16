@@ -10,7 +10,7 @@ Zoli's current guarantees rest on two anchors: the pinned feed key and the Zoli 
 
 ### Feed key and URL
 
-- **Storage.** `~/.zoli/config.json` (or `$ZOLI_HOME/config.json`) holds the feed URL and the base64 Ed25519 public key (32 bytes). The installer writes it from the release (Phase 4), and release artifacts are checksum-pinned at immutable URLs.
+- **Storage.** `~/.zoli/config.json` (or `$ZOLI_HOME/config.json`) holds the feed URL and the base64 Ed25519 public key (32 bytes). The installer writes it from the release (Phase 4), and release artifacts are checksum-pinned at immutable URLs. As implemented in Phase 4, the release carries no deployed feed endpoint/key, so the installer writes the config only from explicit operator-supplied `--feed-url`/`--feed-key` values, only when absent (or with `--force-config` plus backup); it never invents or silently replaces trust material. See [install.md](../install.md).
 - **Sources Zoli never accepts a key from:** a manifest, an HTTP response, an environment variable, or a command-line flag.
 - **Key ID.** Derived as in Go: the first 16 lowercase hex characters of SHA-256 over the raw public key.
 - **Feed URL.** HTTPS only, with no credentials, query or fragment, ending in `/feed`. This mirrors Go `client.New`.
@@ -33,7 +33,7 @@ Feed networking remains public HTTPS port 443 only. Registry private-network/cus
 
 ### The binary itself
 
-Release checksums are published at immutable URLs (Phase 4). An attacker who can write to `~/.zoli` or to the binary is out of scope (see the threat model).
+Release checksums are published at immutable URLs (Phase 4): each versioned release carries per-target archives, `install.sh`, and a `SHA256SUMS` covering all of them, and the installer verifies the archive digest (plus an optional operator-pinned `--expected-sha256`) before extracting. No release signature is published yet; signing remains Phase 5 work. An attacker who can write to `~/.zoli` or to the binary is out of scope (see the threat model).
 
 ## Consequences
 

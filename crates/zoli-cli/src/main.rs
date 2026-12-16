@@ -32,10 +32,19 @@ mod pip_guard;
 mod select;
 mod worker;
 
+/// Release builds embed the tag version (`ZOLI_RELEASE_VERSION`, set by the
+/// release workflow and `make release-build`); other builds report the
+/// workspace version. The installer refuses a binary whose `--version`
+/// does not match the archive it came from.
+const VERSION: &str = match option_env!("ZOLI_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Parser)]
 #[command(
     name = "zoli",
-    version,
+    version = VERSION,
     about = "Install-time package firewall and package assessor"
 )]
 struct Cli {
@@ -113,12 +122,12 @@ enum Command {
         #[arg(long)]
         npmrc: Option<PathBuf>,
     },
-    /// Phase 2/4 shell integration; refuses operation in this build.
+    /// Install or remove shell functions and CI PATH shims.
     Shims {
         #[command(subcommand)]
         action: ShimsAction,
     },
-    /// Phase 2 installation diagnostics; refuses operation in this build.
+    /// Local prerequisite diagnostics; exits 10 when a blocker is found.
     Doctor,
     #[command(name = "__inspect-worker", hide = true)]
     Worker {

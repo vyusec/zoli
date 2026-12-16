@@ -33,6 +33,8 @@ Implemented assessment, guarded npm installation (Phase 2) and Phase 3 Python gu
 
 This is a template, not a deployed feed endpoint/key. Feed commands require the real operator-pinned values. No environment variable, CLI flag or server response supplies or overrides that trust anchor. `inspect` can run without a config file, using default local limits and policy.
 
+The Phase 4 installer ([install.md](install.md)) writes this file only from explicit operator-supplied `--feed-url`/`--feed-key` values, only when it is absent (or with `--force-config`, keeping a backup), and never invents a deployed endpoint or key. Without a config, feed commands and `zoli doctor` refuse.
+
 | Setting | Implemented behavior |
 | --- | --- |
 | `config_version` | Required, exactly 1 |

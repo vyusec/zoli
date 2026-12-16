@@ -1,6 +1,10 @@
 # Progress
 
-Updated: 16 December 2026 (Asia/Kolkata). **Phase 0 is complete. Phase 1 implementation and local validation are complete; healthy live-feed acceptance remains pending. Phase 2 (npm guard) is implemented and validated locally and on hosted Linux/macOS CI for `ci`, `install`, `npx`, shims and `doctor`.** Phase 3 is complete locally: matching/input, wheel acquisition/inspection, complete dependency selection, guarded pip and the uv/poetry/pipx adapters (100% of its acceptance checklist).
+Updated: 16 December 2026 (Asia/Kolkata). **Phase 0 is complete. Phase 1 implementation and local validation are complete; healthy live-feed acceptance remains pending. Phase 2 (npm guard) is implemented and validated locally and on hosted Linux/macOS CI for `ci`, `install`, `npx`, shims and `doctor`.** Phase 3 is complete locally: matching/input, wheel acquisition/inspection, complete dependency selection, guarded pip and the uv/poetry/pipx adapters (100% of its acceptance checklist). Phase 4 (install/CI) is implemented and locally validated for the static Linux musl target, installer, uninstall and CI recipe; the hosted release workflow and macOS release builds remain unexecuted until a tag is pushed.
+
+## Phase 4 install/CI — 16 December 2026
+
+Phase 4 is implemented and locally validated: a tag-triggered release workflow for exactly the ADR-001 targets (static x86_64 Linux musl, x86_64/aarch64 macOS; no Linux arm64), deterministic archives plus `SHA256SUMS` from `tools/package-release.py`, a POSIX checksum-pinned `install.sh` (exact version only, SHA-256 verified before extraction, optional operator-pinned `--expected-sha256`, atomic install, foreign-binary refusal, config written only from explicit feed values and never silently replaced), uninstall with shim removal and keep-vs-purge semantics, and a documented GitHub Actions recipe using the installer, CI PATH shims, `zoli update` and `zoli doctor`. The static musl binary was built and packaged locally and installed end to end from a local fixture; installer (37 checks) and CI recipe (12 checks) gates pass. The hosted release workflow, macOS release builds and healthy deployed-feed acceptance remain open — none is claimed. Evidence is in [validation](validation.md#phase-4-installci--16-december-2026); usage is in [install.md](install.md).
 
 ## Phase 3 adapters milestone — 16 December 2026
 
@@ -34,7 +38,7 @@ Implemented means code exists. Validated means the linked evidence was actually 
 
 | Capability | Implementation and local evidence | Remaining gate |
 | --- | --- | --- |
-| Workspace and quality gates | Seven crates, one binary, pinned Rust 1.98.0; `make ci` passes formatting, provenance, Clippy, dependency policy, build and tests (**172 passed, 1 manual timing test ignored**); hosted Linux/macOS CI green | Release/static builds remain Phase 4 |
+| Workspace and quality gates | Seven crates, one binary, pinned Rust 1.98.0; `make ci` passes formatting, provenance, Clippy, dependency policy, build and tests (**172 passed, 1 manual timing test ignored**); hosted Linux/macOS CI green | Hosted release workflow/macOS release builds unexecuted until a tag is pushed |
 | Go compatibility | Fixed-wire serializers, timestamps, ordered hashes, identity normalization, custom npm semantics and unchanged query results | Finite synthetic corpus is not exhaustive semantic proof |
 | Reference corpus | Nine generated families: 43 strings, 5 records, 15 identities, 66 queries, 47 signed feed/update cases, 2,072 npm constraint checks, 1,369 npm comparisons, 6,084 PyPI comparisons, 29,973 PyPI constraints and 100,000 seeded PyPI cases | Regenerate whenever the inventoried reference source changes; parity is not PEP 440 compliance |
 | Feed trust and storage | Raw-byte Ed25519 verification, compressed size/hash verification, bounded gzip/rows, deltas/fallback; independent durable sequence/digest, atomic replacements and filesystem locks | Public HTTPS transport verified against a degraded feed; healthy-source acceptance remains open. Power-loss behavior is modeled by interrupted state/cache tests |
@@ -79,7 +83,8 @@ A real npm negative control installed a cached transitive package and executed i
 | 1 | All local implementation milestones complete. ADR-004 gates 1–3 pass against the generated corpus. Gate 4 now has public HTTPS, full cache agreement and one live lookup comparison; healthy-source acceptance and a broader live query set remain pending |
 | 2 | **Complete for npm (20 November 2026):** locked `ci`, ad-hoc `install`, `npx`, bundled age evidence, shims and doctor pass local, Docker and hosted Linux/macOS gates. `serve`, non-npm managers and healthy deployed-feed operation remain open |
 | 3 | Complete locally: all five milestones implemented and tested, including uv/poetry/pipx adapters. Healthy deployed-feed acceptance remains pending |
-| 4–5 | Release distribution and broader hardening remain planned |
+| 4 | Implemented and locally validated (static musl build/package, installer, uninstall, CI recipe); hosted release workflow and macOS builds unexecuted until a tag is pushed |
+| 5 | Broader hardening remains planned |
 
 The fixture source is the local intel-feed handoff without Git metadata. [PROVENANCE.json](../testdata/conformance/PROVENANCE.json) identifies the exact executed build inputs; no upstream commit is inferred. No external threat-intelligence service receives package queries.
 

@@ -10,7 +10,7 @@ Updated 20 November 2026 (Asia/Kolkata). Phase 2's supported npm guard is implem
 | Feed static lifecycle | Nine PostgreSQL integration tests in sibling intel-feed, including discovery → worker → review → signed publication → withdrawal, stale leases, rollback, budgets/retries/skips | Deployment and observed real discovery/review cycles |
 | Locked npm enforcement | `wrap npm -- ci`: full recorded inventory, 24-hour age floor, metadata/lock/archive integrity binding, private approved cache, final input/feed recheck and durable audit; ten real npm integration tests | Healthy deployed-feed operation |
 | Broader npm entry points | `wrap npm -- install` resolves with metadata only, assesses the exact tree, writes only approved inputs and installs offline; `wrap npx` runs only the declared executable; nine ad-hoc/npx tests; bash/zsh/fish and CI PATH shims; `doctor` | Non-npm managers, `serve`, and representative real-project coverage |
-| Reproducibility | `make ci`, `make cache-conformance`, `make npm-guard-container` (19 guard/ad-hoc tests) | Release matrix remains Phase 4 |
+| Reproducibility | `make ci`, `make cache-conformance`, `make npm-guard-container` (19 guard/ad-hoc tests); Phase 4 deterministic packaging, checksum-pinned installer and CI recipe gates (`make installer-test`, `make ci-recipe-test`) | Hosted release workflow and macOS release builds unexecuted until a tag is pushed |
 
 ## Ad-hoc install and npx design
 
