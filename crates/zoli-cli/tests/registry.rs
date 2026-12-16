@@ -155,3 +155,68 @@ fn private_endpoint_requires_both_operator_opt_in_and_trusted_certificate() {
     }
     assert!(server.requests.lock().unwrap().is_empty());
 }
+
+#[test]
+fn python_wheel_acquisition_uses_approved_index_and_artifact_hosts() {
+    use sha2::{Digest, Sha256};
+    use zoli_proxy::python::PythonIndexClient;
+    let wheel = b"synthetic wheel bytes".to_vec();
+    let digest = hex::encode(Sha256::digest(&wheel));
+    let filename = "fixture-1.0-py3-none-any.whl";
+    // Approved artifact host serves the wheel; index links to it.
+    let response = wheel.clone();
+    let cdn = Server::new(move |_| (200, vec![], response.clone()));
+    let page = format!(
+        "<a href=\"{}/packages/{filename}#sha256={digest}\">{filename}</a>",
+        cdn.origin
+    );
+    let index = Server::new(move |_| (200, vec![], page.clone().into_bytes()));
+    let registry = Registry {
+        url: index.origin.clone(),
+        allow_private_network: true,
+        ca_file: Some(ca()),
+        artifact_hosts: vec![Endpoint {
+            url: cdn.origin.clone(),
+            allow_private_network: true,
+            ca_file: Some(ca()),
+        }],
+    };
+    let identity = Identity {
+        ecosystem: "PyPI".into(),
+        name: "fixture".into(),
+        version: "1.0".into(),
+        registry: index.origin.clone(),
+        ..Default::default()
+    };
+    let client = PythonIndexClient::new(vec![registry]).unwrap();
+    assert_eq!(
+        client
+            .acquire_wheel(&identity, filename, std::slice::from_ref(&digest), 1 << 20)
+            .unwrap(),
+        wheel
+    );
+    // A different pinned digest refuses before any bytes are released, and
+    // an oversized body refuses at the transport bound.
+    assert!(
+        client
+            .acquire_wheel(&identity, filename, &["0".repeat(64)], 1 << 20)
+            .is_err()
+    );
+    assert!(
+        client
+            .acquire_wheel(&identity, filename, std::slice::from_ref(&digest), 4)
+            .is_err()
+    );
+    // Direct download from an unapproved origin refuses.
+    assert!(
+        client
+            .acquire_wheel_url(
+                &identity,
+                filename,
+                &format!("https://unapproved.example.invalid/{filename}"),
+                std::slice::from_ref(&digest),
+                1 << 20
+            )
+            .is_err()
+    );
+}

@@ -15,6 +15,9 @@ pub mod json;
 pub mod model;
 pub mod net;
 pub mod npm;
+/// PEP 440 selection semantics, kept apart from Go feed matching in
+/// [`pypi`]; see the module docs for why both exist.
+pub mod pep440;
 pub mod pypi;
 pub mod query;
 pub mod wire;

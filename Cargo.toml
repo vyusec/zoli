@@ -39,6 +39,7 @@ oxc_semantic = "0.115"
 oxc_syntax = "0.115"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 shlex = "2.0"
+toml = "0.9"
 zoli-inspect = { path = "crates/zoli-inspect" }
 
 [workspace.lints.rust]

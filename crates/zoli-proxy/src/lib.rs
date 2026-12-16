@@ -11,4 +11,5 @@
 /// Configured registries extend this list; nothing else is ever intercepted.
 pub const NPM_DEFAULT_HOSTS: &[&str] = &["registry.npmjs.org"];
 
+pub mod python;
 pub mod registry;

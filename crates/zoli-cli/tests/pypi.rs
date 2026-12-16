@@ -136,7 +136,10 @@ fn unsupported_python_work_and_stale_evidence_never_release_success() {
                 "--json",
             ],
         ),
-        2,
+        // Wheel inspection is implemented; a missing file is a runtime
+        // error, while source distributions remain a usage refusal
+        // (covered by the wheel_inspect process test).
+        1,
     );
     assert!(!h.path().join("node_modules").exists());
 }

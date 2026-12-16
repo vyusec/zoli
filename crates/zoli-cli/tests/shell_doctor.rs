@@ -79,6 +79,7 @@ fn ci_shims_are_reported_and_removed() {
     let directory = home.path().join("shims/bin");
     assert!(directory.join("npm").is_file());
     assert!(directory.join("npx").is_file());
+    assert!(directory.join("pip").is_file());
     let output = run_in(
         home.path(),
         home.path(),
@@ -106,6 +107,8 @@ fn doctor_reports_a_healthy_local_prerequisite_set() {
     assert_eq!(config["status"], "ok");
     let npm = checks.iter().find(|check| check["name"] == "npm").unwrap();
     assert_eq!(npm["status"], "ok");
+    let pip = checks.iter().find(|check| check["name"] == "pip").unwrap();
+    assert_eq!(pip["status"], "ok");
 }
 
 #[test]

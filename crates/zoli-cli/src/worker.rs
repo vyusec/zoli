@@ -9,7 +9,17 @@ use zoli_intel::{feed::read_bounded, model::Identity};
 
 /// Run only this binary's parser worker; no package-provided executable is used.
 pub fn inspect(bytes: &[u8], identity: Identity, limits: &Limits) -> Report {
-    match run(bytes, &identity, limits) {
+    inspect_named(bytes, identity, None, limits)
+}
+/// Inspect with the exact artifact filename (required for wheels, whose
+/// filename is part of the verified identity).
+pub fn inspect_named(
+    bytes: &[u8],
+    identity: Identity,
+    filename: Option<&str>,
+    limits: &Limits,
+) -> Report {
+    match run(bytes, &identity, filename, limits) {
         Ok(report) => report,
         Err(_) => Report::failed(
             identity,
@@ -19,7 +29,12 @@ pub fn inspect(bytes: &[u8], identity: Identity, limits: &Limits) -> Report {
         ),
     }
 }
-fn run(bytes: &[u8], identity: &Identity, limits: &Limits) -> Result<Report> {
+fn run(
+    bytes: &[u8],
+    identity: &Identity,
+    filename: Option<&str>,
+    limits: &Limits,
+) -> Result<Report> {
     let temporary = tempfile::tempdir()?;
     let path = temporary.path().join("artifact.tgz");
     let mut archive = tempfile::NamedTempFile::new_in(temporary.path())?;
@@ -33,6 +48,12 @@ fn run(bytes: &[u8], identity: &Identity, limits: &Limits) -> Result<Report> {
         .arg(serde_json::to_string(identity)?)
         .arg("--limits")
         .arg(serde_json::to_string(limits)?)
+        .args(
+            filename
+                .map(|name| ["--filename", name])
+                .into_iter()
+                .flatten(),
+        )
         .env_clear()
         .stdin(Stdio::null())
         .stdout(output.reopen()?)
@@ -76,7 +97,8 @@ fn run(bytes: &[u8], identity: &Identity, limits: &Limits) -> Result<Report> {
                 == zoli_intel::feed::sha256(&read_bounded(&path, limits.max_artifact_bytes)?)
             && report.identity.name == identity.name
             && report.identity.version == identity.version
-            && report.identity.registry == identity.registry,
+            && report.identity.registry == identity.registry
+            && report.identity.ecosystem == identity.ecosystem,
         "worker report identity mismatch"
     );
     Ok(report)

@@ -1,6 +1,22 @@
 # Progress
 
-Updated: 20 November 2026 (Asia/Kolkata). **Phase 0 is complete. Phase 1 implementation and local validation are complete; healthy live-feed acceptance remains pending. Phase 2 (npm guard) is implemented and validated locally and on hosted Linux/macOS CI for `ci`, `install`, `npx`, shims and `doctor`.** Phase 3 remains at its first matching/input milestone.
+Updated: 16 December 2026 (Asia/Kolkata). **Phase 0 is complete. Phase 1 implementation and local validation are complete; healthy live-feed acceptance remains pending. Phase 2 (npm guard) is implemented and validated locally and on hosted Linux/macOS CI for `ci`, `install`, `npx`, shims and `doctor`.** Phase 3 is complete locally: matching/input, wheel acquisition/inspection, complete dependency selection, guarded pip and the uv/poetry/pipx adapters (100% of its acceptance checklist).
+
+## Phase 3 adapters milestone — 16 December 2026
+
+Milestone 5 of [Phase 3](phase3-python.md#acceptance-milestones) is complete locally, closing Phase 3: guarded `uv pip install` of a complete hash-pinned set, guarded `poetry install --no-root` from a lock (private staging copy whose only source is a loopback index serving the approved wheelhouse, with the lock content-hash recomputed), and guarded `pipx install name==version -r requirements.txt` through pipx's uv backend only. Each reuses the pip guard core (assessment, private wheelhouse, final recheck, audit), sanitises its tool configuration/cache/environment, preserves output/status, and refuses everything outside its narrow surface before the tool starts. `uv`, `poetry` and `pipx` are shimmed and doctor-checked. Validated against uv 0.13.16, Poetry 2.5.3 and pipx 1.21.5 from a throwaway venv. Phase 4 and healthy deployed-feed acceptance remain open. Evidence is in [validation](validation.md#phase-3-adapters-milestone--16-december-2026).
+
+## Phase 3 guarded pip milestone — 16 December 2026
+
+Milestone 4 of [Phase 3](phase3-python.md#acceptance-milestones) is complete locally: `zoli wrap pip -- install -r requirements.txt` assesses the complete hash-pinned wheel set (approved-index acquisition, PEP 691 upload-time publish-age policy, wheel inspection, feed verdicts and complete selection for pip's own interpreter target), then runs real pip offline against an invocation-private approved wheelhouse after a final input/config/feed/index/wheelhouse recheck, with sanitised environment/config and preserved output/status. Warm caches, pip.conf/`PIP_*` redirection, replaced/yanked/relisted artifacts, sdists and changed requirements/feed all refuse before pip installs unapproved bytes. `pip` is shimmed and doctor-checked; uv/poetry/pipx followed in milestone 5 and Phase 4 remains open. Evidence is in [validation](validation.md#phase-3-guarded-pip-milestone--16-december-2026).
+
+## Phase 3 selection milestone — 16 December 2026
+
+Milestone 3 of [Phase 3](phase3-python.md#acceptance-milestones) is complete locally: `zoli-pms::selection` accounts for dependencies, extras, markers and target interpreter/platform agreement over an exact pinned set, fail-closed on missing/extra/conflicting/unsupported selections, with PEP 440 selection semantics kept separate from Go feed matching. `zoli select` exposes it over local wheels through the worker/policy/audit path with optional strict requirements-pin cross-checks. Guarded pip and the other adapters remain open; no Python installation protection is claimed. Evidence is in [validation](validation.md#phase-3-selection-milestone--16-december-2026).
+
+## Phase 3 wheel milestone — 16 December 2026
+
+Milestone 2 of [Phase 3](phase3-python.md#acceptance-milestones) is complete locally: approved-index wheel acquisition with pinned SHA-256 verification (`zoli-proxy::python`), exact filename/`.dist-info`/`METADATA`/`WHEEL` identity, bounded hand-rolled ZIP and `RECORD` verification, and explicit lexical Python flow rules in `zoli-inspect`, wired into `zoli inspect <file>.whl --eco PyPI` through the existing worker, policy and audit path. Native extensions, bytecode-only modules and other opaque executable content refuse completion. Guarded pip and the other adapters remain open; no Python installation protection is claimed. Evidence is in [validation](validation.md#phase-3-wheel-milestone--16-december-2026).
 
 ## Phase 2 completion — 20 November 2026
 
@@ -62,7 +78,7 @@ A real npm negative control installed a cached transitive package and executed i
 | 0 | Complete since 16 October; original [hosted CI](https://github.com/vyusec/zoli/actions/runs/38869463032), locally revalidated before Phase 1 |
 | 1 | All local implementation milestones complete. ADR-004 gates 1–3 pass against the generated corpus. Gate 4 now has public HTTPS, full cache agreement and one live lookup comparison; healthy-source acceptance and a broader live query set remain pending |
 | 2 | **Complete for npm (20 November 2026):** locked `ci`, ad-hoc `install`, `npx`, bundled age evidence, shims and doctor pass local, Docker and hosted Linux/macOS gates. `serve`, non-npm managers and healthy deployed-feed operation remain open |
-| 3 | Matching/input milestone implemented and tested; see the 20% acceptance checklist. Wheel inspection, dependency selection, pip enforcement and other adapters remain open |
+| 3 | Complete locally: all five milestones implemented and tested, including uv/poetry/pipx adapters. Healthy deployed-feed acceptance remains pending |
 | 4–5 | Release distribution and broader hardening remain planned |
 
 The fixture source is the local intel-feed handoff without Git metadata. [PROVENANCE.json](../testdata/conformance/PROVENANCE.json) identifies the exact executed build inputs; no upstream commit is inferred. No external threat-intelligence service receives package queries.

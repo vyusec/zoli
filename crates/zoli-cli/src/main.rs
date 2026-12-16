@@ -23,10 +23,13 @@ use zoli_policy::{
 };
 use zoli_proxy::registry::{NpmConfig, RegistryClient, validate_integrity, verify_integrity};
 mod ad_hoc;
+mod adapters;
 mod config;
 mod doctor;
 mod guard;
 mod output;
+mod pip_guard;
+mod select;
 mod worker;
 
 #[derive(Parser)]
@@ -75,7 +78,7 @@ struct CheckArgs {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Guard locked npm ci with full assessment and an isolated offline cache.
+    /// Guard npm ci/install, npx and hash-pinned pip/uv/poetry/pipx installs.
     Wrap {
         pm: String,
         #[arg(last = true)]
@@ -89,14 +92,20 @@ enum Command {
     Update,
     /// Show authenticated publication state and intelligence freshness.
     Status,
-    /// Inspect a local npm tar/tgz without network or package execution.
+    /// Inspect a local npm tar/tgz or PyPI wheel without network or execution.
     Inspect {
         archive: PathBuf,
         #[command(flatten)]
         identity: IdentityArgs,
+        /// npm SRI integrity to verify before inspection.
         #[arg(long)]
         integrity: Option<String>,
+        /// Pinned SHA-256 (hex) to verify before inspection, e.g. for wheels.
+        #[arg(long)]
+        sha256: Option<String>,
     },
+    /// Prove a pinned wheel set is a complete selection for a target.
+    Select(Box<select::SelectArgs>),
     /// Assess dependencies recorded in an npm lockfile.
     Scan {
         #[arg(long)]
@@ -118,6 +127,8 @@ enum Command {
         identity: String,
         #[arg(long)]
         limits: String,
+        #[arg(long)]
+        filename: Option<String>,
     },
 }
 #[derive(Subcommand)]
@@ -399,8 +410,12 @@ fn run(cli: &Cli) -> Result<u8> {
             match manager {
                 PackageManager::Npm => guard::run_npm(cli, args),
                 PackageManager::Npx => guard::run_npx(cli, args),
+                PackageManager::Pip => pip_guard::run_pip(cli, args),
+                PackageManager::Uv => adapters::run_uv(cli, args),
+                PackageManager::Poetry => adapters::run_poetry(cli, args),
+                PackageManager::Pipx => adapters::run_pipx(cli, args),
                 _ => Ok(unimplemented(
-                    "wrap: only npm and npx have guarded adapters in this build",
+                    "wrap: only npm, npx, pip, uv, poetry and pipx have guarded adapters in this build",
                 )),
             }
         }
@@ -411,11 +426,24 @@ fn run(cli: &Cli) -> Result<u8> {
             archive,
             identity,
             limits,
+            filename,
         } => {
             let id: Identity = serde_json::from_str(identity)?;
             let limits: zoli_inspect::Limits = serde_json::from_str(limits)?;
             let bytes = read_bounded(archive, limits.max_artifact_bytes)?;
-            let report = zoli_inspect::inspect(&bytes, id, &limits);
+            let report = match (id.ecosystem.as_str(), filename) {
+                ("PyPI", Some(filename)) => {
+                    zoli_inspect::inspect_wheel(&bytes, id, filename, &limits)
+                }
+                ("npm", _) => zoli_inspect::inspect(&bytes, id, &limits),
+                _ => {
+                    return Err(Usage(
+                        "inspection worker requires an npm identity or a PyPI wheel filename"
+                            .into(),
+                    )
+                    .into());
+                }
+            };
             let mut out = std::io::stdout().lock();
             serde_json::to_writer(&mut out, &report)?;
             out.write_all(b"\n")?;
@@ -425,13 +453,24 @@ fn run(cli: &Cli) -> Result<u8> {
             archive,
             identity: args,
             integrity,
+            sha256: pinned_sha256,
         } => {
             let started = Instant::now();
             let mut id = identity(args)?;
-            if id.ecosystem != "npm" {
-                return Err(
-                    Usage("local artifact inspection currently supports npm only".into()).into(),
-                );
+            let filename = archive
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned);
+            if id.ecosystem == "PyPI"
+                && !filename
+                    .as_deref()
+                    .is_some_and(|name| name.ends_with(".whl"))
+            {
+                return Err(Usage(
+                    "PyPI local inspection requires a wheel file (.whl); source distributions refuse"
+                        .into(),
+                )
+                .into());
             }
             let home = config::Config::home()?;
             let config = if home.join("config.json").exists() {
@@ -451,8 +490,11 @@ fn run(cli: &Cli) -> Result<u8> {
                     if let Some(integrity) = integrity {
                         verify_integrity(&bytes, integrity)?;
                     }
+                    if let Some(pinned) = pinned_sha256 {
+                        zoli_proxy::python::verify_sha256(&bytes, std::slice::from_ref(pinned))?;
+                    }
                     id.sha256 = sha256(&bytes);
-                    worker::inspect(&bytes, id.clone(), &config.analysis)
+                    worker::inspect_named(&bytes, id.clone(), filename.as_deref(), &config.analysis)
                 };
             let now = GoTime::now();
             let decision = decide(
@@ -558,6 +600,7 @@ fn run(cli: &Cli) -> Result<u8> {
             output::emit(&report, cli.json, &home)?;
             Ok(0)
         }
+        Command::Select(args) => select::run(cli, args),
         Command::Scan { lockfile, npmrc } => scan(cli, lockfile, npmrc.as_deref()),
     }
 }

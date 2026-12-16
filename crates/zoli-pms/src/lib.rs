@@ -7,7 +7,9 @@
 //! identifies programs; each adapter's behaviour is verified in Phase 2.
 
 pub mod inventory;
+pub mod poetry;
 pub mod requirements;
+pub mod selection;
 
 /// How much Zoli promises for a package manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +39,14 @@ pub enum PackageManager {
     Bun,
     /// `bunx`.
     Bunx,
+    /// `pip` (guarded hash-pinned wheel installation, Phase 3).
+    Pip,
+    /// `uv` (guarded `uv pip install` of a hash-pinned set, Phase 3).
+    Uv,
+    /// `poetry` (guarded `poetry install --no-root` from a lock, Phase 3).
+    Poetry,
+    /// `pipx` (guarded pinned application install, Phase 3).
+    Pipx,
 }
 
 impl PackageManager {
@@ -49,6 +59,10 @@ impl PackageManager {
         Self::Yarn,
         Self::Bun,
         Self::Bunx,
+        Self::Pip,
+        Self::Uv,
+        Self::Poetry,
+        Self::Pipx,
     ];
 
     /// The executable name that the shim shadows.
@@ -61,6 +75,10 @@ impl PackageManager {
             Self::Yarn => "yarn",
             Self::Bun => "bun",
             Self::Bunx => "bunx",
+            Self::Pip => "pip",
+            Self::Uv => "uv",
+            Self::Poetry => "poetry",
+            Self::Pipx => "pipx",
         }
     }
 
@@ -91,7 +109,7 @@ mod tests {
 
     #[test]
     fn identification_is_exact() {
-        for name in ["NPM", "npm ", "/usr/bin/npm", "pip", "corepack", ""] {
+        for name in ["NPM", "npm ", "/usr/bin/npm", "pip3", "corepack", ""] {
             assert_eq!(PackageManager::from_program(name), None, "{name:?}");
         }
     }
