@@ -575,17 +575,58 @@ pub fn py_requirements(project: &Path, files: &BTreeMap<String, Vec<u8>>, names:
     std::fs::write(project.join("requirements.txt"), text).unwrap();
 }
 
-/// True when a real tool is available for adapter tests. Tools may
-/// come from PATH or from $ZOLI_TEST_TOOLS_BIN (a throwaway venv).
-pub fn py_tool_available(name: &str) -> bool {
-    if let Ok(dir) = std::env::var("ZOLI_TEST_TOOLS_BIN")
-        && Path::new(&dir).join(name).is_file()
-    {
-        return true;
+/// Resolve a real tool the way the doctor subprocess sees it: the
+/// PATH `py_command` builds ($ZOLI_TEST_TOOLS_BIN first, then PATH),
+/// absolute entries only. Tools may come from PATH or from
+/// $ZOLI_TEST_TOOLS_BIN (a throwaway venv).
+pub fn py_tool_path(name: &str) -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("ZOLI_TEST_TOOLS_BIN") {
+        let candidate = Path::new(&dir).join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
     }
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|dir| dir.is_absolute() && dir.join(name).is_file())
-    })
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+pub fn py_tool_available(name: &str) -> bool {
+    py_tool_path(name).is_some()
+}
+
+/// (major, minor) from `<tool> --version`, parsed like doctor does.
+pub fn py_tool_version(name: &str) -> Option<(u64, u64)> {
+    let program = py_tool_path(name)?;
+    let output = Command::new(&program).arg("--version").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter(|part| part.matches('.').count() >= 2)
+        .find_map(|part| {
+            let mut fields = part.split('.');
+            Some((
+                fields.next()?.parse::<u64>().ok()?,
+                fields.next()?.parse::<u64>().ok()?,
+            ))
+        })
+}
+
+/// True when the tool is present at a version the guard supports
+/// (mirrors doctor's ranges). Adapter tests skip on unsupported
+/// versions too: a runner may ship e.g. Poetry 1.x or a newer uv
+/// than the guard accepts, and the guard correctly refuses those.
+pub fn py_tool_supported(name: &str) -> bool {
+    match (name, py_tool_version(name)) {
+        ("uv", Some((0, minor))) => (8..=13).contains(&minor),
+        ("poetry", Some((2, _))) => true,
+        ("pipx", Some((1, minor))) => minor >= 7,
+        _ => false,
+    }
 }
 
 pub fn py_command(home: &Path, project: &Path) -> Command {

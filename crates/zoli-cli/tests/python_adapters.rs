@@ -87,8 +87,8 @@ fn venv_import(venv: &Path, module: &str) -> String {
 
 #[test]
 fn real_uv_installs_only_approved_wheelhouse_and_imports() {
-    if !py_tool_available("uv") {
-        eprintln!("skipping: uv not available");
+    if !py_tool_supported("uv") {
+        eprintln!("skipping: uv not available at a supported version");
         return;
     }
     let files = py_standard_files();
@@ -155,8 +155,8 @@ fn real_uv_installs_only_approved_wheelhouse_and_imports() {
 
 #[test]
 fn uv_venv_install_failure_status_and_refusals() {
-    if !py_tool_available("uv") {
-        eprintln!("skipping: uv not available");
+    if !py_tool_supported("uv") {
+        eprintln!("skipping: uv not available at a supported version");
         return;
     }
     let files = py_standard_files();
@@ -248,8 +248,8 @@ fn uv_venv_install_failure_status_and_refusals() {
 
 #[test]
 fn uv_malicious_young_yanked_relisted_never_install() {
-    if !py_tool_available("uv") {
-        eprintln!("skipping: uv not available");
+    if !py_tool_supported("uv") {
+        eprintln!("skipping: uv not available at a supported version");
         return;
     }
     let files = py_standard_files();
@@ -343,8 +343,8 @@ fn pipx_env(command: &mut Command, project: &Path) {
 
 #[test]
 fn real_pipx_installs_approved_app_and_entry_point_runs() {
-    if !py_tool_available("pipx") || !py_tool_available("uv") {
-        eprintln!("skipping: pipx/uv not available");
+    if !py_tool_supported("pipx") || !py_tool_supported("uv") {
+        eprintln!("skipping: pipx/uv not available at supported versions");
         return;
     }
     let files = py_standard_files();
@@ -401,8 +401,8 @@ fn real_pipx_installs_approved_app_and_entry_point_runs() {
 
 #[test]
 fn pipx_refusals_and_blocks_create_no_venv() {
-    if !py_tool_available("pipx") || !py_tool_available("uv") {
-        eprintln!("skipping: pipx/uv not available");
+    if !py_tool_supported("pipx") || !py_tool_supported("uv") {
+        eprintln!("skipping: pipx/uv not available at supported versions");
         return;
     }
     let files = py_standard_files();
@@ -568,8 +568,8 @@ files = [
 
 #[test]
 fn real_poetry_installs_locked_groups_and_extras() {
-    if !py_tool_available("poetry") {
-        eprintln!("skipping: poetry not available");
+    if !py_tool_supported("poetry") {
+        eprintln!("skipping: poetry not available at a supported version");
         return;
     }
     let files = py_standard_files();
@@ -653,8 +653,8 @@ fn real_poetry_installs_locked_groups_and_extras() {
 
 #[test]
 fn poetry_refusals_blocks_and_changed_lock() {
-    if !py_tool_available("poetry") {
-        eprintln!("skipping: poetry not available");
+    if !py_tool_supported("poetry") {
+        eprintln!("skipping: poetry not available at a supported version");
         return;
     }
     let files = py_standard_files();
@@ -781,10 +781,24 @@ fn shims_and_doctor_cover_python_adapters() {
             .iter()
             .find(|check| check["name"] == program)
             .unwrap_or_else(|| panic!("doctor has no {program} check: {value}"));
-        if py_tool_available(program) {
-            assert_eq!(check["status"], "ok", "{program}: {check}");
+        // Environment-correct expectation: hosted runners may ship
+        // pipx without uv (doctor then warns, since guarded pipx
+        // needs the uv backend) or a tool version the guard refuses
+        // (warn), not just present-and-supported (ok) or absent
+        // (skip). Doctor counts any uv binary on PATH for pipx.
+        let expected = if !py_tool_available(program) {
+            "skip"
+        } else if py_tool_supported(program) && (program != "pipx" || py_tool_available("uv")) {
+            "ok"
         } else {
-            assert_eq!(check["status"], "skip", "{program}: {check}");
+            "warn"
+        };
+        assert_eq!(check["status"], expected, "{program}: {check}");
+        if program == "pipx" && py_tool_available("pipx") && !py_tool_available("uv") {
+            assert!(
+                check["detail"].as_str().unwrap().contains("uv"),
+                "pipx warn must name the missing uv: {check}"
+            );
         }
     }
 }
