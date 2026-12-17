@@ -2,6 +2,30 @@
 
 Each entry records what was actually run, the results, and what the evidence does not show.
 
+## Hosted macOS worker false-block fix — 17 December 2026
+
+Hosted CI (push and pull_request) failed on `macos-latest` only
+(Ubuntu, cargo-deny and clippy green):
+`malicious_suspicious_young_and_stale_never_install` expected the
+interactive suspicious-warn install to exit 0 and got exit 12, with
+the benign `fixture` wheel reporting
+`inspection_worker_failed_or_exceeded_resource_budget` while the
+suspicious `child` wheel inspected normally. Root cause: the worker
+supervisor treated a single missing sysinfo memory sample as a
+budget breach and killed the worker. On macOS sysinfo enumerates
+every PID and a refresh can transiently miss a just-spawned worker
+(or fail when the process count grows mid-enumeration, common on a
+parallel-test runner), so a healthy worker was killed and a benign
+wheel false-blocked — a product bug, not a test or budget problem
+(the 512 MiB / 120 s budgets were nowhere near reached). Fix:
+missing samples are tolerated for at most 2 seconds; persistent
+unavailability, any present over-limit sample, and the deadline
+still kill fail-closed. Regression unit tests cover transient
+missing, persistent missing, over-limit and deadline cases.
+Local evidence: worker unit tests 3 passed; `pip_guard` 10 passed,
+1 ignored. **Hosted macOS rerun is pending** — this entry does not
+claim hosted green.
+
 ## Phase 4 heavy testing, usability and performance — 17 December 2026
 
 Adversarial re-test of the installer, release workflow, CLI usability and
