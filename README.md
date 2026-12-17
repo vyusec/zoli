@@ -42,15 +42,17 @@ zoli inspect ./example-1.0-py3-none-any.whl --eco PyPI --name example --ver 1.0 
 zoli scan --lockfile ./package-lock.json --json --ci
 ```
 
-`check` uses only the feed for npm or PyPI, with optional `--sha256` artifact selection. PyPI supports exact versions, OSV event ranges and Go-compatible constraint strings. Oversized matching work refuses the query; malformed constraints preserve the feed’s uncertain-match result. Guarded pip installation is described below; other Python managers remain gated.
+`check` uses only the feed for npm or PyPI, with optional `--sha256` artifact selection. PyPI supports exact versions, OSV event ranges and Go-compatible constraint strings. Oversized matching work refuses the query; malformed constraints preserve the feed’s uncertain-match result. Guarded pip, uv, Poetry and pipx installation is described below.
 
 `check` uses only the feed; `inspect` uses only the local artifact. `scan` combines verified intelligence, the exact dependency graph, integrity-checked registry downloads, and isolated static inspection. npm lockfiles v2/v3 and explicitly approved private HTTPS registries are supported. No package code or lifecycle hook executes during assessment.
 
 Malicious feed matches block, including uncertain matches. Suspicious feed or local findings warn interactively and block in CI. Intelligence older than one hour, degraded sources, or missing freshness evidence block. Unsupported content and missing dependency coverage produce a nonzero incomplete result. Every released report is audited first.
 
+Exit codes are deterministic: `0` allow (or interactive warn), `1` runtime/config/audit error, `2` usage error, `3` unimplemented command or manager, `10` policy block (including `doctor` blockers), `12` incomplete assessment. Guarded installs preserve the package manager's own exit status once it runs.
+
 Static checks cover credential data flowing to requests, downloaded data flowing to execution, and decoded constants flowing to dynamic execution. Findings carry artifact identity, file/line evidence, rule versions, and limitations. A completed scan without findings does not prove safety. There is no speed target or analysis-result cache yet.
 
-The [foundation acceptance matrix](docs/foundations.md) records remaining Phase 1/2 acceptance gates. [Phase 3 development](docs/phase3-python.md) has begun at the user’s request.
+The [foundation acceptance matrix](docs/foundations.md) records remaining acceptance gates. [Phase 3](docs/phase3-python.md) is complete locally.
 
 ```sh
 zoli select --python-full-version 3.12.4 --sys-platform linux \
@@ -103,7 +105,7 @@ zoli shims uninstall --shell bash
 zoli shims uninstall --ci
 ```
 
-Interactive shims call `zoli wrap`, so supported npm and pip entry points are guarded without changing normal command syntax. PATH shims cover scripts and CI. `doctor` exits 10 for blockers such as a stale feed, missing npm 10 or supported pip, unsafe permissions or an incomplete project inventory.
+Interactive shims call `zoli wrap`, so supported npm, npx, pip, uv, Poetry and pipx entry points are guarded without changing normal command syntax. PATH shims cover scripts and CI. `doctor` exits 10 for blockers such as a missing config, a stale feed, missing npm 10 or supported pip, unsafe permissions or an incomplete project inventory, and reports every blocker with its next step in one run.
 
 Not yet supported: `serve` proxy interception, pnpm/yarn/bun adapters, workspaces, ad-hoc `npm-shrinkwrap.json` edits, and source-distribution execution. Their gates remain open in [foundations](docs/foundations.md).
 

@@ -153,3 +153,44 @@ fn doctor_fails_closed_without_configuration() {
             .any(|check| check["name"] == "config" && check["status"] == "fail")
     );
 }
+
+/// A fresh user with no Zoli home at all must see every blocker and
+/// the next step in one doctor run, not a single unexplained failure.
+#[test]
+fn doctor_fresh_user_sees_all_blockers_and_next_step() {
+    let empty = tempfile::tempdir().unwrap();
+    let missing_home = empty.path().join("no-such-zoli-home");
+    let output = Command::new(env!("CARGO_BIN_EXE_zoli"))
+        .current_dir(empty.path())
+        .env_clear()
+        .env("HOME", empty.path())
+        .env("ZOLI_HOME", &missing_home)
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .args(["--json", "doctor"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(10));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let checks = value["checks"].as_array().unwrap();
+    let find = |name: &str| {
+        checks
+            .iter()
+            .find(|check| check["name"] == name)
+            .unwrap_or_else(|| panic!("doctor is missing the {name} check: {checks:?}"))
+    };
+    assert_eq!(find("home")["status"], "fail");
+    assert!(
+        find("home")["detail"]
+            .as_str()
+            .unwrap()
+            .contains("--feed-url"),
+        "home failure must name the next step: {}",
+        find("home")["detail"]
+    );
+    assert_eq!(find("config")["status"], "fail");
+    assert_eq!(find("audit")["status"], "skip");
+    // Tool checks still run so the user fixes everything in one pass.
+    assert!(checks.iter().any(|check| check["name"] == "npm"));
+    assert!(checks.iter().any(|check| check["name"] == "pip"));
+    assert!(checks.iter().any(|check| check["name"] == "shims"));
+}

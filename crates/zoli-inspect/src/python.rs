@@ -350,6 +350,85 @@ fn literals_in<'a>(text: &str, literals: &'a [String]) -> Vec<&'a str> {
     out
 }
 
+/// Concatenated string literals (`'API_' + 'TOKEN'`) joined, so splitting
+/// a credential name across literals cannot hide it. Only placeholders
+/// separated by `+`/parentheses/space join; other literals stay separate.
+fn joined_literals(text: &str, literals: &[String]) -> Option<String> {
+    let mut joined = String::new();
+    let mut rest = text;
+    let mut found = false;
+    while let Some(pos) = rest.find('§') {
+        let between = &rest[..pos];
+        if found
+            && !between
+                .chars()
+                .all(|c| matches!(c, '+' | '(' | ')' | ' ' | '\t'))
+        {
+            break;
+        }
+        let after = &rest[pos + '§'.len_utf8()..];
+        let Some(end) = after.find('§') else { break };
+        let Ok(index) = after[..end].parse::<usize>() else {
+            break;
+        };
+        let Some(value) = literals.get(index) else {
+            break;
+        };
+        joined.push_str(value);
+        found = true;
+        rest = &after[end + '§'.len_utf8()..];
+    }
+    found.then_some(joined)
+}
+fn download_exec_literal(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let fetch = lower.contains("curl") || lower.contains("wget");
+    let pipe_exec = ["| sh", "|sh", "| bash", "|bash", "| python", "|python"]
+        .iter()
+        .any(|p| lower.contains(p));
+    (fetch
+        && (pipe_exec
+            || lower.contains("<(curl")
+            || lower.contains("<(wget")
+            || lower.contains("eval $(")
+            || lower.contains("eval `")))
+        || (lower.contains("urlopen") && (lower.contains("exec") || lower.contains("eval")))
+}
+fn decode_exec_literal(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.contains("base64")
+        && ["| sh", "|sh", "| bash", "|bash", "| python", "|python"]
+            .iter()
+            .any(|p| lower.contains(p))
+}
+const NETWORK_CONSTRUCTORS: &[&str] = &[
+    "requests.Session",
+    "httpx.Client",
+    "httpx.AsyncClient",
+    "aiohttp.ClientSession",
+    "http.client.HTTPConnection",
+    "http.client.HTTPSConnection",
+    "urllib.request.build_opener",
+    "ftplib.FTP",
+    "smtplib.SMTP",
+    "smtplib.SMTP_SSL",
+];
+const NETWORK_METHODS: &[&str] = &[
+    "get",
+    "post",
+    "put",
+    "patch",
+    "delete",
+    "request",
+    "head",
+    "open",
+    "send",
+    "sendall",
+    "sendto",
+    "sendmail",
+    "storbinary",
+    "storlines",
+];
 const NETWORK: &[&str] = &[
     "requests.get",
     "requests.post",
@@ -445,6 +524,8 @@ struct Scanner<'a> {
     literals: &'a [String],
     aliases: HashMap<String, String>,
     values: HashMap<String, Flow>,
+    network_objects: std::collections::HashSet<String>,
+    current_function: Option<String>,
     report: &'a mut Report,
 }
 impl Scanner<'_> {
@@ -507,8 +588,8 @@ impl Scanner<'_> {
                     .find(spelling)
                     .map(|at| &expr[at + spelling.len()..])
                     .unwrap_or(expr);
-                let secret = match literal_at(after, self.literals) {
-                    Some(key) => secret_env(key),
+                let secret = match joined_literals(after, self.literals) {
+                    Some(key) => secret_env(&key),
                     None => true,
                 };
                 if secret {
@@ -522,7 +603,8 @@ impl Scanner<'_> {
             let name = self.canonical(&callee);
             match name.as_str() {
                 "os.getenv" | "os.environ.get" | "getenv" => {
-                    let secret = literal_at(&args, self.literals).is_none_or(secret_env);
+                    let secret =
+                        joined_literals(&args, self.literals).is_none_or(|k| secret_env(&k));
                     if secret {
                         flow.secret = true;
                         flow.steps
@@ -566,12 +648,23 @@ impl Scanner<'_> {
         flow
     }
     fn sinks(&mut self, line_text: &str, line: usize) {
+        let chained_constructor = calls(line_text)
+            .iter()
+            .any(|(c, _)| NETWORK_CONSTRUCTORS.contains(&self.canonical(c).as_str()));
         for (callee, args) in calls(line_text) {
             let name = self.canonical(&callee);
             let value = self.flow(&args, line);
             let method = callee.rsplit('.').next().unwrap_or_default();
+            let base = callee.split('.').next().unwrap_or_default();
             let network = NETWORK.contains(&name.as_str())
-                || matches!(method, "send" | "sendall" | "sendto") && callee.contains('.');
+                || NETWORK_METHODS.contains(&method)
+                    && callee.contains('.')
+                    && (self.network_objects.contains(base)
+                        || matches!(
+                            method,
+                            "send" | "sendall" | "sendto" | "sendmail" | "storbinary" | "storlines"
+                        ))
+                || chained_constructor && NETWORK_METHODS.contains(&method);
             if network && value.secret {
                 self.emit(
                     "ZOLI-PY-001",
@@ -582,7 +675,13 @@ impl Scanner<'_> {
                 );
             }
             if EXECUTION.contains(&name.as_str()) {
-                if value.remote {
+                let literal_download = literals_in(&args, self.literals)
+                    .iter()
+                    .any(|v| download_exec_literal(v));
+                let literal_decode = literals_in(&args, self.literals)
+                    .iter()
+                    .any(|v| decode_exec_literal(v));
+                if value.remote || literal_download {
                     self.emit(
                         "ZOLI-PY-002",
                         "high",
@@ -590,7 +689,7 @@ impl Scanner<'_> {
                         "Downloaded data may flow into process execution or dynamic evaluation",
                         value.steps.clone(),
                     );
-                } else if value.decoded {
+                } else if value.decoded || literal_decode {
                     self.emit(
                         "ZOLI-PY-003",
                         "medium",
@@ -680,15 +779,40 @@ impl Scanner<'_> {
         // `for x in ...`, `with ... as x`, walrus and attribute/subscript
         // targets are handled only where the target is a plain name list.
         let lhs = lhs.split(':').next().unwrap_or(lhs).trim();
-        if lhs.is_empty()
-            || lhs.starts_with("for ")
-            || lhs.contains('.')
-            || lhs.contains('[')
-            || lhs.contains('(')
-        {
+        if lhs.is_empty() || lhs.starts_with("for ") {
             return;
         }
         let value = self.flow(rhs, line_number);
+        // Attribute/subscript stores (`self.token = ...`, `d['t'] = ...`)
+        // taint the base and attribute names; they never clear taint,
+        // because other slots may still hold the secret.
+        if lhs.contains('.') || lhs.contains('[') {
+            if value.any() {
+                for name in identifiers(lhs) {
+                    self.values.entry(name).or_default().merge(&value);
+                }
+            }
+            return;
+        }
+        if lhs.contains('(') {
+            return;
+        }
+        // Dynamic import binding: `r = __import__('requests')` /
+        // `sp = importlib.import_module('subprocess')` alias like a
+        // static import, so later `r.post(...)` canonicalizes.
+        let dynamic_module = calls(rhs).into_iter().find_map(|(callee, args)| {
+            let canonical = self.canonical(&callee);
+            if matches!(callee.as_str(), "__import__" | "importlib.import_module")
+                || canonical == "importlib.import_module"
+            {
+                literal_at(&args, self.literals).map(str::to_owned)
+            } else {
+                None
+            }
+        });
+        let network_object = calls(rhs)
+            .iter()
+            .any(|(c, _)| NETWORK_CONSTRUCTORS.contains(&self.canonical(c).as_str()));
         for target in lhs.split(',') {
             let target = target.trim().trim_matches(['(', ')']);
             if target.is_empty()
@@ -698,6 +822,14 @@ impl Scanner<'_> {
                 || target.chars().next().is_some_and(|c| c.is_ascii_digit())
             {
                 continue;
+            }
+            if let Some(module) = &dynamic_module {
+                self.aliases.insert(target.to_owned(), module.clone());
+            }
+            if network_object {
+                self.network_objects.insert(target.to_owned());
+            } else if !augmented {
+                self.network_objects.remove(target);
             }
             if augmented {
                 let entry = self.values.entry(target.to_owned()).or_default();
@@ -773,6 +905,8 @@ pub(super) fn scan_at(file: &str, source: &str, line_offset: usize, report: &mut
         literals: &literals,
         aliases: HashMap::new(),
         values: HashMap::new(),
+        network_objects: std::collections::HashSet::new(),
+        current_function: None,
         report,
     };
     // Imports bind for the whole module regardless of textual order.
@@ -780,8 +914,28 @@ pub(super) fn scan_at(file: &str, source: &str, line_offset: usize, report: &mut
         scanner.imports(line);
     }
     for (number, line) in &lines {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("def ")
+            .or_else(|| trimmed.strip_prefix("async def "))
+        {
+            scanner.current_function = rest
+                .split('(')
+                .next()
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty());
+        }
         scanner.sinks(line, *number + line_offset);
         scanner.assignment(line, *number + line_offset);
+        // A helper returning a secret taints calls to it by name.
+        if let Some(rest) = trimmed.strip_prefix("return ")
+            && let Some(function) = scanner.current_function.clone()
+        {
+            let value = scanner.flow(rest, *number + line_offset);
+            if value.any() {
+                scanner.values.entry(function).or_default().merge(&value);
+            }
+        }
         // `with open(sensitive) as handle:` / `for chunk in response:`
         if let Some((_, target)) = line.rsplit_once(" as ") {
             let target = target.trim().trim_end_matches(':').trim();
@@ -793,6 +947,12 @@ pub(super) fn scan_at(file: &str, source: &str, line_offset: usize, report: &mut
                 let value = scanner.flow(line, *number + line_offset);
                 if value.any() {
                     scanner.values.insert(target.to_owned(), value);
+                }
+                if calls(line)
+                    .iter()
+                    .any(|(c, _)| NETWORK_CONSTRUCTORS.contains(&scanner.canonical(c).as_str()))
+                {
+                    scanner.network_objects.insert(target.to_owned());
                 }
             }
         }

@@ -52,6 +52,8 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
     /// Apply CI policy, including blocking suspicious findings.
+    /// With `shims install`/`uninstall`, selects CI PATH shims
+    /// instead of `--shell`.
     #[arg(long, global = true)]
     ci: bool,
     /// Interactive treatment of suspicious findings; CI always blocks.
@@ -67,10 +69,13 @@ enum SuspiciousArg {
 }
 #[derive(Args)]
 struct IdentityArgs {
+    /// Ecosystem: `npm` or `PyPI`.
     #[arg(long)]
     eco: String,
+    /// Exact package name (scoped names like `@scope/name` for npm).
     #[arg(long)]
     name: String,
+    /// Exact concrete version, e.g. `1.3.0`; ranges and tags refuse.
     #[arg(long)]
     ver: String,
     /// Exact registry identity; does not initiate a hosted intelligence query.
@@ -89,11 +94,15 @@ struct CheckArgs {
 enum Command {
     /// Guard npm ci/install, npx and hash-pinned pip/uv/poetry/pipx installs.
     Wrap {
+        /// Package manager: npm, npx, pip, uv, poetry or pipx are
+        /// guarded; pnpm, pnpx, yarn, bun and bunx refuse explicitly.
         pm: String,
+        /// Arguments for the package manager, after `--`,
+        /// e.g. `zoli wrap pip -- install -r requirements.txt`.
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// Phase 2 interception proxy; refuses operation in this build.
+    /// Interception proxy; not implemented, refuses operation (exit 3).
     Serve,
     /// Evaluate one exact identity against the verified local feed only.
     Check(CheckArgs),
@@ -103,6 +112,7 @@ enum Command {
     Status,
     /// Inspect a local npm tar/tgz or PyPI wheel without network or execution.
     Inspect {
+        /// Local archive file: an npm `.tgz`/`.tar` or a PyPI `.whl`.
         archive: PathBuf,
         #[command(flatten)]
         identity: IdentityArgs,
@@ -117,8 +127,11 @@ enum Command {
     Select(Box<select::SelectArgs>),
     /// Assess dependencies recorded in an npm lockfile.
     Scan {
+        /// npm `package-lock.json` (v2/v3) or `npm-shrinkwrap.json`.
         #[arg(long)]
         lockfile: PathBuf,
+        /// Explicit `.npmrc` for registry routing/auth; defaults to
+        /// the project's own configuration.
         #[arg(long)]
         npmrc: Option<PathBuf>,
     },
@@ -142,11 +155,16 @@ enum Command {
 }
 #[derive(Subcommand)]
 enum ShimsAction {
+    /// Install shell functions (`--shell`) or CI PATH shims (`--ci`)
+    /// for npm, npx, pip, uv, poetry, pipx and the refusing managers.
     Install(ShimsArgs),
+    /// Remove shell functions (`--shell`) or CI PATH shims (`--ci`).
     Uninstall(ShimsArgs),
 }
 #[derive(Args)]
 struct ShimsArgs {
+    /// Interactive shell to integrate with; omit and pass `--ci`
+    /// for CI PATH shims instead.
     #[arg(
         long,
         value_enum,
@@ -178,13 +196,27 @@ fn identity(args: &IdentityArgs) -> Result<Identity> {
         registry: args.registry.clone().unwrap_or_default(),
         ..Default::default()
     };
+    if !matches!(
+        args.eco.to_lowercase().as_str(),
+        "npm" | "pypi" | "pip" | "poetry" | "pipenv" | "pnpm"
+    ) {
+        return Err(Usage(format!(
+            "unsupported ecosystem {:?}: check and inspect support --eco npm or --eco PyPI",
+            args.eco
+        ))
+        .into());
+    }
     id.normalize().map_err(|e| Usage(e.to_string()))?;
     if !match id.ecosystem.as_str() {
         "npm" => zoli_intel::npm::concrete(&id.version),
         "PyPI" => zoli_intel::pypi::concrete(&id.version),
         _ => false,
     } {
-        return Err(Usage("requires an exact concrete npm or PyPI identity".into()).into());
+        return Err(Usage(format!(
+            "requires an exact concrete npm or PyPI version; {:?} is not one (ranges and tags refuse)",
+            args.ver
+        ))
+        .into());
     }
     Ok(id)
 }
@@ -414,7 +446,10 @@ fn run(cli: &Cli) -> Result<u8> {
     match &cli.command {
         Command::Wrap { pm, args } => {
             let Some(manager) = PackageManager::from_program(pm) else {
-                return Err(Usage("unsupported package manager".into()).into());
+                return Err(Usage(format!(
+                    "unsupported package manager {pm:?}: guarded managers are npm, npx, pip, uv, poetry and pipx; pnpm, pnpx, yarn, bun and bunx refuse explicitly"
+                ))
+                .into());
             };
             match manager {
                 PackageManager::Npm => guard::run_npm(cli, args),
@@ -487,24 +522,26 @@ fn run(cli: &Cli) -> Result<u8> {
             } else {
                 config::Config::offline()
             };
-            let local =
-                if std::fs::metadata(archive)?.len() > config.analysis.max_artifact_bytes as u64 {
-                    zoli_inspect::Report::unavailable(
-                        id.clone(),
-                        &config.analysis,
-                        "artifact_byte_limit_exceeded_before_acquisition",
-                    )
-                } else {
-                    let bytes = read_bounded(archive, config.analysis.max_artifact_bytes)?;
-                    if let Some(integrity) = integrity {
-                        verify_integrity(&bytes, integrity)?;
-                    }
-                    if let Some(pinned) = pinned_sha256 {
-                        zoli_proxy::python::verify_sha256(&bytes, std::slice::from_ref(pinned))?;
-                    }
-                    id.sha256 = sha256(&bytes);
-                    worker::inspect_named(&bytes, id.clone(), filename.as_deref(), &config.analysis)
-                };
+            let archive_len = std::fs::metadata(archive)
+                .with_context(|| format!("cannot read archive {}", archive.display()))?
+                .len();
+            let local = if archive_len > config.analysis.max_artifact_bytes as u64 {
+                zoli_inspect::Report::unavailable(
+                    id.clone(),
+                    &config.analysis,
+                    "artifact_byte_limit_exceeded_before_acquisition",
+                )
+            } else {
+                let bytes = read_bounded(archive, config.analysis.max_artifact_bytes)?;
+                if let Some(integrity) = integrity {
+                    verify_integrity(&bytes, integrity)?;
+                }
+                if let Some(pinned) = pinned_sha256 {
+                    zoli_proxy::python::verify_sha256(&bytes, std::slice::from_ref(pinned))?;
+                }
+                id.sha256 = sha256(&bytes);
+                worker::inspect_named(&bytes, id.clone(), filename.as_deref(), &config.analysis)
+            };
             let now = GoTime::now();
             let decision = decide(
                 Evidence {

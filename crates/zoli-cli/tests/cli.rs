@@ -136,3 +136,61 @@ fn unconfigured_npm_install_never_starts_the_package_manager() {
         "zoli wrap started npm without configuration"
     );
 }
+
+/// Every subcommand's help must name its real inputs and managers;
+/// blank or stale help is a usability bug (Phase 4 heavy pass).
+#[test]
+fn subcommand_help_is_complete_and_current() {
+    let cases: &[(&[&str], &[&str])] = &[
+        (
+            &["wrap", "--help"],
+            &["npm", "npx", "pip", "uv", "poetry", "pipx", "pnpm"],
+        ),
+        (&["check", "--help"], &["npm", "PyPI", "concrete"]),
+        (&["inspect", "--help"], &[".whl", "PyPI"]),
+        (&["scan", "--help"], &["package-lock.json"]),
+        (&["shims", "--help"], &["install", "uninstall", "pipx"]),
+        (&["shims", "install", "--help"], &["--shell", "--ci"]),
+        (&["serve", "--help"], &["not implemented"]),
+        (&["doctor", "--help"], &["exits 10"]),
+    ];
+    for (args, needles) in cases {
+        let out = zoli(args);
+        assert!(out.status.success(), "{args:?}");
+        let help = String::from_utf8(out.stdout).unwrap();
+        for needle in *needles {
+            assert!(
+                help.contains(needle),
+                "{args:?} help lacks {needle:?}:\n{help}"
+            );
+        }
+        assert!(
+            !help.contains("Phase 2 interception"),
+            "{args:?} help is stale:\n{help}"
+        );
+    }
+}
+
+/// Usage errors must say what is supported, not just that the input
+/// was wrong, and must keep exit code 2.
+#[test]
+fn usage_errors_name_the_supported_surface() {
+    let out = zoli(&["wrap", "curl", "--", "https://example.com"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for manager in ["npm", "pip", "uv", "poetry", "pipx"] {
+        assert!(
+            stderr.contains(manager),
+            "wrap error lacks {manager}: {stderr}"
+        );
+    }
+    let out = zoli(&["check", "--eco", "bogus", "--name", "x", "--ver", "1.0"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--eco npm"), "{stderr}");
+    assert!(stderr.contains("--eco PyPI"), "{stderr}");
+    let out = zoli(&["check", "--eco", "npm", "--name", "x", "--ver", "^1.0"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("exact concrete"), "{stderr}");
+}

@@ -220,3 +220,62 @@ fn python_wheel_acquisition_uses_approved_index_and_artifact_hosts() {
             .is_err()
     );
 }
+
+#[test]
+fn python_index_cannot_redirect_to_unapproved_artifact_host() {
+    use sha2::{Digest, Sha256};
+    use zoli_proxy::python::PythonIndexClient;
+    let wheel = b"synthetic wheel bytes".to_vec();
+    let digest = hex::encode(Sha256::digest(&wheel));
+    let filename = "fixture-1.0-py3-none-any.whl";
+    // The would-be artifact host is never approved in either scenario:
+    // (a) the index page links straight to it, (b) the approved host
+    // redirects to it. Both must refuse, and it must see no request.
+    let evil_response = wheel.clone();
+    let evil = Server::new(move |_| (200, vec![], evil_response.clone()));
+    for redirect in [false, true] {
+        let approved = if redirect {
+            let destination = format!("{}/packages/{filename}", evil.origin);
+            Server::new(move |_| (302, vec![("Location".into(), destination.clone())], vec![]))
+        } else {
+            let response = wheel.clone();
+            Server::new(move |_| (200, vec![], response.clone()))
+        };
+        let link_host = if redirect {
+            approved.origin.clone()
+        } else {
+            evil.origin.clone()
+        };
+        let page =
+            format!("<a href=\"{link_host}/packages/{filename}#sha256={digest}\">{filename}</a>");
+        let index = Server::new(move |_| (200, vec![], page.clone().into_bytes()));
+        let registry = Registry {
+            url: index.origin.clone(),
+            allow_private_network: true,
+            ca_file: Some(ca()),
+            artifact_hosts: vec![Endpoint {
+                url: approved.origin.clone(),
+                allow_private_network: true,
+                ca_file: Some(ca()),
+            }],
+        };
+        let identity = Identity {
+            ecosystem: "PyPI".into(),
+            name: "fixture".into(),
+            version: "1.0".into(),
+            registry: index.origin.clone(),
+            ..Default::default()
+        };
+        let client = PythonIndexClient::new(vec![registry]).unwrap();
+        assert!(
+            client
+                .acquire_wheel(&identity, filename, std::slice::from_ref(&digest), 1 << 20)
+                .is_err(),
+            "redirect={redirect}"
+        );
+    }
+    assert!(
+        evil.requests.lock().unwrap().is_empty(),
+        "unapproved host was contacted"
+    );
+}

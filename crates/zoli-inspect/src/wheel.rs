@@ -168,6 +168,10 @@ fn parse_filename(filename: &str) -> Result<Filename> {
 struct Entry {
     name: String,
     directory: bool,
+    /// First bytes of every entry (retained or not) for magic checks, so
+    /// disguising an executable/archive behind a data extension cannot
+    /// bypass the opaque-content refusal.
+    prefix: Vec<u8>,
     data: Vec<u8>,
     sha256: [u8; 32],
     size: u64,
@@ -179,14 +183,46 @@ fn safe_path(name: &str) -> bool {
         && !name.starts_with('/')
         && !name.contains(['\\', ':'])
         && !name.chars().any(char::is_control)
-        && name
-            .trim_end_matches('/')
-            .split('/')
-            .all(|p| !p.is_empty() && p != "." && p != "..")
+        && name.trim_end_matches('/').split('/').all(|p| {
+            // Trailing dots/spaces and reserved device names are stripped
+            // or special on Windows, so the installed path would differ
+            // from the inspected one.
+            let stem = p.split('.').next().unwrap_or(p).to_ascii_uppercase();
+            !p.is_empty()
+                && p != "."
+                && p != ".."
+                && !p.ends_with(['.', ' '])
+                && !matches!(
+                    stem.as_str(),
+                    "CON"
+                        | "PRN"
+                        | "AUX"
+                        | "NUL"
+                        | "COM1"
+                        | "COM2"
+                        | "COM3"
+                        | "COM4"
+                        | "COM5"
+                        | "COM6"
+                        | "COM7"
+                        | "COM8"
+                        | "COM9"
+                        | "LPT1"
+                        | "LPT2"
+                        | "LPT3"
+                        | "LPT4"
+                        | "LPT5"
+                        | "LPT6"
+                        | "LPT7"
+                        | "LPT8"
+                        | "LPT9"
+                )
+        })
 }
 fn retain(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".py")
+        || lower.ends_with(".pyw")
         || lower.ends_with(".pth")
         || lower.ends_with(".dist-info/metadata")
         || lower.ends_with(".dist-info/wheel")
@@ -301,7 +337,10 @@ fn read_entries(bytes: &[u8], limits: &Limits, report: &mut Report) -> Result<Ve
     for central in centrals {
         report.entries += 1;
         ensure!(safe_path(&central.name), "unsafe archive path");
-        ensure!(names.insert(central.name.clone()), "duplicate archive path");
+        ensure!(
+            names.insert(central.name.to_ascii_lowercase()),
+            "duplicate archive path"
+        );
         ensure!(
             central.flags & 0x1 == 0,
             "encrypted ZIP entries are unsupported"
@@ -420,6 +459,7 @@ fn read_entries(bytes: &[u8], limits: &Limits, report: &mut Report) -> Result<Ve
             _ => Box::new(flate2::read::DeflateDecoder::new(compressed)),
         };
         let mut hasher = Sha256::new();
+        let mut prefix: Vec<u8> = Vec::new();
         let mut data = Vec::new();
         let mut buffer = [0u8; 8192];
         let mut produced = 0usize;
@@ -439,6 +479,10 @@ fn read_entries(bytes: &[u8], limits: &Limits, report: &mut Report) -> Result<Ve
                 "ZIP entry expands beyond its declared size"
             );
             hasher.update(&buffer[..read]);
+            if prefix.len() < 512 {
+                let take = (512 - prefix.len()).min(read);
+                prefix.extend_from_slice(&buffer[..take]);
+            }
             // CRC needs the bytes; retain them only when not already kept
             // and the entry is small enough to be CRC-checked in memory.
             // Larger entries rely on RECORD SHA-256, which is stronger.
@@ -465,6 +509,7 @@ fn read_entries(bytes: &[u8], limits: &Limits, report: &mut Report) -> Result<Ve
         entries.push(Entry {
             name: central.name,
             directory,
+            prefix,
             data,
             sha256: hasher.finalize().into(),
             size: produced as u64,
@@ -554,6 +599,16 @@ fn csv_row(line: &str) -> Result<Vec<String>> {
     }
 }
 
+fn archive_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"\x1f\x8b")
+        || bytes.starts_with(b"BZh")
+        || bytes.starts_with(b"\xfd7zXZ\x00")
+        || bytes.starts_with(b"7z\xbc\xaf\x27\x1c")
+        || bytes.starts_with(b"Rar!")
+        || bytes.starts_with(b"\x28\xb5\x2f\xfd")
+        || bytes.get(257..262) == Some(b"ustar".as_slice())
+}
 fn executable_magic(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x7fELF")
         || bytes.starts_with(b"MZ")
@@ -818,6 +873,7 @@ pub(super) fn inspect(
         let in_dist_info = name.starts_with(&format!("{dist_info}/"));
         let in_data_scripts = lower.contains(".data/scripts/");
         if lower.ends_with(".py")
+            || lower.ends_with(".pyw")
             || (in_data_scripts && entry.retained && is_python_script(&entry.data))
         {
             python_files += 1;
@@ -841,6 +897,33 @@ pub(super) fn inspect(
                             observations: vec![],
                         });
                     }
+                    // sitecustomize/usercustomize at the install root run
+                    // at every interpreter startup, like an executable
+                    // .pth line.
+                    let base = lower.rsplit('/').next().unwrap_or(&lower);
+                    let at_root = !name.contains('/')
+                        || lower.contains(".data/purelib/")
+                            && lower
+                                .rsplit(".data/purelib/")
+                                .next()
+                                .is_some_and(|r| !r.contains('/'))
+                        || lower.contains(".data/platlib/")
+                            && lower
+                                .rsplit(".data/platlib/")
+                                .next()
+                                .is_some_and(|r| !r.contains('/'));
+                    if at_root && matches!(base, "sitecustomize.py" | "usercustomize.py") {
+                        report.findings.push(Finding {
+                            rule_id: "ZOLI-PY-104".into(),
+                            rule_version: "1.0.0".into(),
+                            severity: "medium".into(),
+                            confidence: "high".into(),
+                            file: (*name).to_owned(),
+                            line: 1,
+                            explanation: "sitecustomize/usercustomize module runs at Python interpreter startup; review it as an install-time hook".into(),
+                            observations: vec![],
+                        });
+                    }
                     python::scan(name, text, report);
                 }
                 Err(_) => report.gaps.push(format!("source_is_not_utf8:{name}")),
@@ -855,10 +938,6 @@ pub(super) fn inspect(
                     Err(_) => report.gaps.push(format!("source_is_not_utf8:{name}")),
                 }
             }
-            continue;
-        }
-        if in_dist_info {
-            report.data_files += 1;
             continue;
         }
         let extension = lower.rsplit('.').next().unwrap_or_default();
@@ -900,8 +979,12 @@ pub(super) fn inspect(
                 | "age"
                 | "enc"
         ) || lower.contains(".so.")
-            || (entry.retained && executable_magic(&entry.data));
-        if opaque || in_data_scripts {
+            || executable_magic(&entry.prefix)
+            || archive_magic(&entry.prefix)
+            || entry.prefix.starts_with(b"#!");
+        if in_dist_info && !opaque {
+            report.data_files += 1;
+        } else if opaque || in_data_scripts {
             // .data/scripts entries that are not Python scripts install as
             // executables; without a declared interpreter we can scan,
             // they are opaque.

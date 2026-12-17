@@ -37,17 +37,21 @@ What the installer does, in order:
    matching `SHA256SUMS` entry, plus `--expected-sha256` when given.
    A mismatch, a missing/duplicate entry, or a partial download installs
    nothing.
-3. Checks the archive contains exactly `zoli`, `LICENSE` and `NOTICE`,
-   extracts only the binary, and smoke-tests that it runs and reports
-   `zoli <version>`.
+3. Checks the archive contains exactly one regular-file `zoli`,
+   `LICENSE` and `NOTICE` (duplicates, extras, traversal names and
+   symlinked members refuse), extracts only the binary, and
+   smoke-tests that it runs and reports `zoli <version>` — a
+   wrong-version binary inside a correctly checksummed archive still
+   refuses.
 4. Writes config if asked (below), then atomically renames the binary
    into the bin directory (default `~/.local/bin`; `--bin-dir` or
    `--prefix` overrides) and records version, target and digests in
    `$ZOLI_HOME/install.json`.
 
 An existing binary is replaced only when the install record proves this
-installer put it there; a foreign or modified binary refuses without
-`--force`. Reinstalling the same version is idempotent, and installing a
+installer put it there (recorded path and digest both match); a foreign,
+modified, symlinked or relocated binary refuses without `--force`, before
+anything is created or downloaded content is extracted. Reinstalling the same version is idempotent, and installing a
 newer version is an upgrade through the same checks. `--dry-run` prints
 the plan and changes nothing.
 
@@ -171,7 +175,9 @@ refuses without `--force`, and a shim failure keeps the binary so you can
 fix the problem and retry. Config, audit log, cache and rollback state
 survive a plain uninstall — reinstalling later reuses them. `--purge`
 deletes the Zoli home only when it looks like one (config/cache/log
-present) and never targets `/` or `$HOME`. Use the same `--bin-dir` /
+present) and never targets `/`, `$HOME`, a top-level directory, a path
+containing `$HOME`, or any path with `.`/`..` components — even with
+`--force`. Use the same `--bin-dir` /
 `--zoli-home` you installed with. `--dry-run` previews either form.
 
 ## Release process (maintainers)

@@ -87,8 +87,13 @@ impl Config {
     }
     pub fn load() -> Result<(PathBuf, Self)> {
         let home = Self::home()?;
-        let bytes = read_bounded(&home.join("config.json"), 1 << 20)
-            .context("cannot read Zoli config.json; configure a pinned feed URL/key first")?;
+        let path = home.join("config.json");
+        let bytes = read_bounded(&path, 1 << 20).with_context(|| {
+            format!(
+                "cannot read Zoli config at {}; install with --feed-url/--feed-key or write a pinned feed URL/key there first (see docs/install.md)",
+                path.display()
+            )
+        })?;
         let config: Self = serde_json::from_slice(&bytes).context("invalid Zoli configuration")?;
         ensure!(
             config.config_version == 1,

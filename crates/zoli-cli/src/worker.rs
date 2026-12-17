@@ -63,6 +63,12 @@ fn run(
     let started = Instant::now();
     let pid = sysinfo::Pid::from_u32(child.id());
     let mut system = sysinfo::System::new();
+    // Poll with backoff: most inspections finish in a few
+    // milliseconds, so a fixed 50 ms sleep would tax every artifact
+    // (and every distribution in a large selection) with ~50 ms.
+    // The deadline/memory checks still run on every iteration and
+    // the interval caps at the previous 50 ms.
+    let mut poll = Duration::from_millis(1);
     let status = loop {
         system.refresh_processes_specifics(
             sysinfo::ProcessesToUpdate::Some(&[pid]),
@@ -85,7 +91,8 @@ fn run(
             let _ = child.wait();
             anyhow::bail!("worker resource limit exceeded or unavailable");
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(poll);
+        poll = (poll * 2).min(Duration::from_millis(50));
     };
     anyhow::ensure!(status.success(), "inspection worker failed");
     let bytes = read_bounded(output.path(), 16 << 20)?;

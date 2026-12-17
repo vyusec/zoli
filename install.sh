@@ -131,6 +131,17 @@ esac
 case $bin_dir$zoli_home in
     *[![:print:]]*) die "bin directory and Zoli home must not contain control characters" ;;
 esac
+# Strip trailing slashes (but keep "/") so identity checks below compare
+# canonical spellings, and refuse "." / ".." components outright: a purge
+# target like "$HOME/.." must never reach rm -rf.
+while [ "$bin_dir" != "/" ] && [ "${bin_dir%/}" != "$bin_dir" ]; do bin_dir=${bin_dir%/}; done
+while [ "$zoli_home" != "/" ] && [ "${zoli_home%/}" != "$zoli_home" ]; do zoli_home=${zoli_home%/}; done
+case $bin_dir in
+    */.|*/..|*/./*|*/../*) die "bin directory must not contain . or .. components: $bin_dir" ;;
+esac
+case $zoli_home in
+    */.|*/..|*/./*|*/../*) die "Zoli home must not contain . or .. components: $zoli_home" ;;
+esac
 binary="$bin_dir/zoli"
 config_file="$zoli_home/config.json"
 record_file="$zoli_home/install.json"
@@ -151,12 +162,30 @@ sha256_of() {
     fi
 }
 
+# Print one string field from the install record (empty when absent).
+recorded_field() {
+    if [ -f "$record_file" ]; then
+        sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p" "$record_file" | head -n 1
+    fi
+}
+
 # ---------------------------------------------------------------- uninstall
 if [ "$uninstall" -eq 1 ]; then
+    if [ -n "$version" ] || [ -n "$feed_url" ] || [ -n "$feed_key" ] || \
+        [ -n "$expected_sha256" ] || [ "$force_config" -eq 1 ] || \
+        [ "$require_config" -eq 1 ]; then
+        die "install-only options (--version/--feed-url/--feed-key/--expected-sha256/--force-config/--require-config) do not apply with --uninstall"
+    fi
     if [ "$purge" -eq 1 ]; then
         case $zoli_home in
-            /|"$HOME"|"$HOME"/)
+            /|"$HOME")
                 die "refusing to purge unsafe Zoli home: $zoli_home" ;;
+            /*/*) ;;
+            *) die "refusing to purge a top-level directory as Zoli home: $zoli_home" ;;
+        esac
+        case $HOME in
+            "$zoli_home"/*)
+                die "refusing to purge $zoli_home: it contains your home directory" ;;
         esac
     fi
     if [ "$dry_run" -eq 1 ]; then
@@ -176,12 +205,11 @@ if [ "$uninstall" -eq 1 ]; then
             die "refusing to remove a symlinked binary without --force: $binary"
         fi
         if [ -f "$binary" ] && [ "$force" -ne 1 ]; then
-            recorded=""
-            if [ -f "$record_file" ]; then
-                recorded=$(sed -n 's/.*"binary_sha256": *"\([0-9a-f]*\)".*/\1/p' "$record_file" | head -n 1)
-            fi
+            recorded=$(recorded_field binary_sha256)
+            recorded_binary=$(recorded_field binary)
             actual=$(sha256_of "$binary")
-            if [ -z "$recorded" ] || [ "$recorded" != "$actual" ]; then
+            if [ -z "$recorded" ] || [ "$recorded" != "$actual" ] || \
+                [ "$recorded_binary" != "$(json_escape "$binary")" ]; then
                 die "binary has no matching install record; refusing to remove a foreign or modified file without --force: $binary"
             fi
         fi
@@ -227,7 +255,7 @@ case $version in
 esac
 [ -n "$version" ] || die "--version is required; this installer never resolves \"latest\""
 case $version in
-    *[!0-9A-Za-z.-]*|*..*|.*|*.|*-)
+    *[!0-9A-Za-z.-]*|*..*|.*|*.|*-|*-.*|*.-*)
         die "invalid version: $version" ;;
 esac
 # Require a numeric X.Y.Z core.
@@ -262,7 +290,12 @@ esac
 # local test fixtures only and still requires checksum verification.
 base_url=${base_url%/}
 case $base_url in
-    https://*) ;;
+    https://*)
+        case $base_url in
+            *'@'*|*'?'*|*'#'*|*' '*|*'"'*|*"\\"*)
+                die "base URL must not contain credentials, query or fragment" ;;
+        esac
+        ;;
     file://*|http://localhost|http://localhost:*|http://localhost/*|http://127.0.0.1|http://127.0.0.1:*|http://127.0.0.1/*)
         if [ "${ZOLI_INSTALL_ALLOW_INSECURE_BASE:-}" != "1" ]; then
             die "non-HTTPS base URL refused; set ZOLI_INSTALL_ALLOW_INSECURE_BASE=1 only for local test fixtures"
@@ -308,6 +341,15 @@ if [ -n "$feed_url" ] || [ -n "$feed_key" ]; then
     case $key_body in
         *[!A-Za-z0-9+/]*) die "--feed-key must be standard base64" ;;
     esac
+    # 32 bytes = 43 base64 chars + "="; the last char carries only two
+    # significant bits, so only A/Q/g/w can encode a 32-byte key. Reject
+    # anything else here instead of writing a config zoli refuses.
+    case $key_body in
+        *[AQgw]) ;;
+        *) die "--feed-key is not a canonical base64 encoding of 32 bytes" ;;
+    esac
+elif [ "$force_config" -eq 1 ]; then
+    die "--force-config requires --feed-url and --feed-key"
 fi
 config_action="keep"
 if [ -e "$config_file" ]; then
@@ -356,7 +398,7 @@ download() {
             ;;
         https://*)
             if command -v curl >/dev/null 2>&1; then
-                curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$2" "$1" \
+                curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 -o "$2" "$1" \
                     || die "download failed: $1"
             elif command -v wget >/dev/null 2>&1; then
                 wget -q -O "$2" "$1" || die "download failed: $1"
@@ -409,8 +451,42 @@ printf '%s\n' "$members" | while IFS= read -r member; do
         *) printf 'install.sh: unexpected archive member: %s\n' "$member" >&2; exit 1 ;;
     esac
 done || die "archive contents refused; nothing installed"
-printf '%s\n' "$members" | grep -qx "$member_root/zoli" \
-    || die "archive does not contain $member_root/zoli; nothing installed"
+# Exactly the closed set, each once: duplicates, a missing LICENSE/NOTICE
+# or extra members all refuse, so a second appended "zoli" entry can never
+# smuggle different bytes past the version smoke test.
+for required in zoli LICENSE NOTICE; do
+    count=$(printf '%s\n' "$members" | grep -cx "$member_root/$required" || true)
+    [ "$count" -eq 1 ] \
+        || die "archive must contain exactly one $member_root/$required (found $count); nothing installed"
+done
+member_count=$(printf '%s\n' "$members" | grep -c . || true)
+root_count=$(printf '%s\n' "$members" | grep -cx "$member_root/\{0,1\}" || true)
+[ "$member_count" -eq $((3 + root_count)) ] && [ "$root_count" -le 1 ] \
+    || die "archive member set is not exactly zoli, LICENSE and NOTICE; nothing installed"
+# Only regular files (and the optional root directory): a symlinked or
+# device "zoli" member must not be followed or materialised.
+member_types=$(tar -tvzf "$work_dir/$archive" | cut -c1 | sort -u | tr -d '\n')
+case $member_types in
+    -|d-|-d) ;;
+    *) die "archive members must be regular files; nothing installed" ;;
+esac
+
+# Foreign-binary guard runs before anything is created or extracted: an
+# existing binary is only replaced when the install record (path and
+# digest) proves this installer put it there, or with --force.
+if [ -e "$binary" ] || [ -L "$binary" ]; then
+    if [ -L "$binary" ] || [ ! -f "$binary" ]; then
+        [ "$force" -eq 1 ] || die "existing $binary is not a regular file; refusing to replace without --force"
+    elif [ "$force" -ne 1 ]; then
+        recorded=$(recorded_field binary_sha256)
+        recorded_binary=$(recorded_field binary)
+        existing_sha256=$(sha256_of "$binary")
+        if [ -z "$recorded" ] || [ "$recorded" != "$existing_sha256" ] || \
+            [ "$recorded_binary" != "$(json_escape "$binary")" ]; then
+            die "existing $binary has no matching install record; refusing to replace a foreign or modified binary without --force"
+        fi
+    fi
+fi
 
 mkdir -p "$bin_dir" "$zoli_home"
 chmod 700 "$zoli_home" 2>/dev/null || true
@@ -426,23 +502,6 @@ reported=$("$tmp_binary" --version 2>/dev/null) \
     || die "extracted binary does not run on this platform; nothing installed"
 [ "$reported" = "zoli $version" ] \
     || die "extracted binary reports '$reported', expected 'zoli $version'; nothing installed"
-
-# Foreign-binary guard: an existing binary is only replaced when the
-# install record proves this installer put it there (or --force).
-if [ -e "$binary" ] || [ -L "$binary" ]; then
-    if [ -L "$binary" ] || [ ! -f "$binary" ]; then
-        [ "$force" -eq 1 ] || die "existing $binary is not a regular file; refusing to replace without --force"
-    elif [ "$force" -ne 1 ]; then
-        recorded=""
-        if [ -f "$record_file" ]; then
-            recorded=$(sed -n 's/.*"binary_sha256": *"\([0-9a-f]*\)".*/\1/p' "$record_file" | head -n 1)
-        fi
-        existing_sha256=$(sha256_of "$binary")
-        if [ -z "$recorded" ] || [ "$recorded" != "$existing_sha256" ]; then
-            die "existing $binary has no matching install record; refusing to replace a foreign or modified binary without --force"
-        fi
-    fi
-fi
 
 # Config first: a config without a binary is harmless; a binary whose
 # config write failed halfway would be harder to reason about.

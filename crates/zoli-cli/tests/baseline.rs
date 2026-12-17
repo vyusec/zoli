@@ -78,3 +78,55 @@ fn first_and_repeated_dependency_assessments() {
     }
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
 }
+
+/// Manual feed-load/query timing over a large synthetic publication
+/// (20,000 records, the scale of the real feed): `status` and a
+/// `check` that matches nothing must stay interactive-fast.
+#[test]
+#[ignore = "manual timing baseline; run with --ignored --nocapture"]
+fn large_feed_status_and_check_timing() {
+    let mut records = Vec::new();
+    for index in 0..20_000 {
+        let mut entry = record("malicious", "https://registry.npmjs.org");
+        entry.id = format!("ZOLI-TEST-{index}");
+        entry.affected.as_mut().unwrap()[0].package.name = format!("package-{index}");
+        records.push(entry);
+    }
+    let home = home(records);
+    for args in [
+        vec!["--json", "status"],
+        vec![
+            "--json",
+            "check",
+            "--eco",
+            "npm",
+            "--name",
+            "unrelated",
+            "--ver",
+            "1.0.0",
+        ],
+        vec![
+            "--json",
+            "check",
+            "--eco",
+            "npm",
+            "--name",
+            "package-19999",
+            "--ver",
+            "1.0.0",
+        ],
+    ] {
+        let mut runs = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let output = command(home.path(), &args);
+            runs.push(start.elapsed().as_millis());
+            assert!(output.status.success() || output.status.code() == Some(10));
+        }
+        runs.sort_unstable();
+        println!(
+            "feed timing {args:?}: runs_ms={runs:?} median_ms={}",
+            runs[2]
+        );
+    }
+}

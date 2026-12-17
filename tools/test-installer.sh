@@ -213,4 +213,219 @@ expect_success "purge" install_zoli --uninstall --purge
 [ ! -e "$zoli_home" ] || fail "purge left Zoli home behind"
 ok "purge removed Zoli home"
 
+# --- adversarial archives and checksum files (Phase 4 heavy pass)
+# Each fixture archive's SHA256SUMS matches its bytes, so refusal must
+# come from the installer's own archive/version checks, not the digest.
+custom_fixture() {
+    # $1 = version, $2 = variant
+    python3 - "$fixture" "$1" "$2" "$target" "$repo" <<'PYEOF'
+import hashlib, io, os, sys, tarfile
+fixture, version, variant, target, repo = sys.argv[1:6]
+root = f"zoli-{version}-{target}"
+out = os.path.join(fixture, f"v{version}")
+os.makedirs(out, exist_ok=True)
+reported = "9.9.9" if variant == "wrongver" else version
+if variant == "shimfail":
+    binary = f'#!/bin/sh\ncase "$1" in --version) echo "zoli {version}";; *) exit 1;; esac\n'.encode()
+else:
+    binary = f'#!/bin/sh\necho "zoli {reported}"\n'.encode()
+license_ = open(os.path.join(repo, "LICENSE"), "rb").read()
+notice = open(os.path.join(repo, "NOTICE"), "rb").read()
+members = [(f"{root}/zoli", binary, tarfile.REGTYPE, ""),
+           (f"{root}/LICENSE", license_, tarfile.REGTYPE, ""),
+           (f"{root}/NOTICE", notice, tarfile.REGTYPE, "")]
+if variant == "duplicate":
+    members.append((f"{root}/zoli", b"#!/bin/sh\necho evil\n", tarfile.REGTYPE, ""))
+elif variant == "missing-license":
+    members = [m for m in members if not m[0].endswith("LICENSE")]
+elif variant == "symlink":
+    members[0] = (f"{root}/zoli", b"", tarfile.SYMTYPE, "/bin/true")
+elif variant == "traversal":
+    members.append(("../evil.sh", b"evil\n", tarfile.REGTYPE, ""))
+elif variant == "nested":
+    members.append((f"{root}/sub/evil.sh", b"evil\n", tarfile.REGTYPE, ""))
+archive = os.path.join(out, f"{root}.tar.gz")
+if variant == "corrupt":
+    data = b"this is not a gzip archive"
+else:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name, payload, kind, link in members:
+            info = tarfile.TarInfo(name)
+            info.type = kind
+            info.linkname = link
+            info.mode = 0o755
+            info.size = len(payload) if kind == tarfile.REGTYPE else 0
+            tar.addfile(info, io.BytesIO(payload) if kind == tarfile.REGTYPE else None)
+    data = buffer.getvalue()
+with open(archive, "wb") as handle:
+    handle.write(data)
+digest = hashlib.sha256(data).hexdigest()
+if variant == "dup-sums":
+    sums = f"{digest}  {root}.tar.gz\n{digest}  {root}.tar.gz\n"
+elif variant == "missing-sums":
+    sums = f"{digest}  some-other-file.tar.gz\n"
+elif variant == "malformed-sums":
+    sums = f"not-a-digest  {root}.tar.gz\n"
+else:
+    sums = f"{digest}  {root}.tar.gz\n"
+with open(os.path.join(out, "SHA256SUMS"), "w") as handle:
+    handle.write(sums)
+PYEOF
+}
+adv_bin="$work/adv-bin"
+adv_home="$work/adv-home"
+install_adv() {
+    HOME="$home" ZOLI_INSTALL_ALLOW_INSECURE_BASE=1 \
+        sh "$repo/install.sh" --base-url "file://$fixture" \
+        --bin-dir "$adv_bin" --zoli-home "$adv_home" "$@"
+}
+expect_success "adversarial baseline install 0.1.0" install_adv --version 0.1.0
+custom_fixture 0.4.0 wrongver
+expect_failure "wrong-version binary in archive refused" install_adv --version 0.4.0
+custom_fixture 0.5.0 duplicate
+expect_failure "duplicate archive member refused" install_adv --version 0.5.0
+custom_fixture 0.6.0 missing-license
+expect_failure "archive missing LICENSE refused" install_adv --version 0.6.0
+custom_fixture 0.7.0 symlink
+expect_failure "symlinked binary member refused" install_adv --version 0.7.0
+custom_fixture 0.8.0 traversal
+expect_failure "traversal archive member refused" install_adv --version 0.8.0
+custom_fixture 0.9.0 nested
+expect_failure "nested extra archive member refused" install_adv --version 0.9.0
+custom_fixture 0.10.0 corrupt
+expect_failure "corrupt archive with matching checksum refused" install_adv --version 0.10.0
+custom_fixture 0.11.0 dup-sums
+expect_failure "duplicate SHA256SUMS entry refused" install_adv --version 0.11.0
+custom_fixture 0.12.0 missing-sums
+expect_failure "missing SHA256SUMS entry refused" install_adv --version 0.12.0
+custom_fixture 0.13.0 malformed-sums
+expect_failure "malformed SHA256SUMS entry refused" install_adv --version 0.13.0
+[ "$("$adv_bin/zoli" --version)" = "zoli 0.1.0" ] \
+    || fail "adversarial install replaced the baseline binary"
+ok "baseline binary untouched by every adversarial archive"
+
+# --- modified / symlinked / record-mismatched binaries refuse install
+printf 'x' >> "$adv_bin/zoli"
+expect_failure "modified binary install refused without --force" install_adv --version 0.2.0
+expect_success "modified binary replaced with --force" install_adv --version 0.2.0 --force
+expect_success "downgrade through the same checks" install_adv --version 0.1.0
+mkdir -p "$work/copy-bin"
+cp "$adv_bin/zoli" "$work/copy-bin/zoli"
+expect_failure "identical binary at an unrecorded path refused" \
+    env HOME="$home" ZOLI_INSTALL_ALLOW_INSECURE_BASE=1 sh "$repo/install.sh" \
+    --base-url "file://$fixture" --bin-dir "$work/copy-bin" \
+    --zoli-home "$adv_home" --version 0.2.0
+rm "$adv_bin/zoli"
+ln -s /bin/true "$adv_bin/zoli"
+expect_failure "symlinked binary install refused" install_adv --version 0.2.0
+expect_failure "symlinked binary uninstall refused" install_adv --uninstall
+rm "$adv_bin/zoli"
+expect_success "reinstall after symlink removal" install_adv --version 0.1.0 --force
+
+# --- shim failure keeps the binary for retry
+custom_fixture 0.14.0 shimfail
+expect_success "install shim-failing fixture" \
+    env HOME="$home" ZOLI_INSTALL_ALLOW_INSECURE_BASE=1 sh "$repo/install.sh" \
+    --base-url "file://$fixture" --bin-dir "$work/shimfail-bin" \
+    --zoli-home "$work/shimfail-home" --version 0.14.0
+expect_failure "shim uninstall failure refuses uninstall" \
+    env HOME="$home" sh "$repo/install.sh" --bin-dir "$work/shimfail-bin" \
+    --zoli-home "$work/shimfail-home" --uninstall
+[ -e "$work/shimfail-bin/zoli" ] || fail "binary removed despite shim failure"
+ok "binary kept after shim uninstall failure"
+expect_success "forced uninstall after shim failure" \
+    env HOME="$home" sh "$repo/install.sh" --bin-dir "$work/shimfail-bin" \
+    --zoli-home "$work/shimfail-home" --uninstall --force
+
+# --- purge safety and dry-run purity
+mkdir -p "$adv_home/cache" "$adv_home/log"
+printf 'cached\n' > "$adv_home/cache/feed.json"
+printf '{}\n' > "$adv_home/log/audit.jsonl"
+printf '{}\n' > "$adv_home/config.json"
+expect_success "uninstall dry run" install_adv --uninstall --dry-run
+[ -e "$adv_bin/zoli" ] || fail "uninstall dry run removed the binary"
+ok "uninstall dry run removed nothing"
+expect_success "purge dry run" install_adv --uninstall --purge --dry-run
+[ -e "$adv_home/config.json" ] || fail "purge dry run deleted the Zoli home"
+ok "purge dry run deleted nothing"
+expect_success "uninstall keeps cache" install_adv --uninstall
+[ -f "$adv_home/cache/feed.json" ] && [ -f "$adv_home/config.json" ] \
+    && [ -f "$adv_home/log/audit.jsonl" ] \
+    || fail "uninstall deleted config, cache or audit log"
+ok "config, cache and audit log kept after uninstall"
+for dangerous in "/" "$home" "/tmp" "$home/.." "$home/.zoli/../.."; do
+    expect_failure "purge of $dangerous refused" \
+        env HOME="$home" sh "$repo/install.sh" --bin-dir "$adv_bin" \
+        --zoli-home "$dangerous" --uninstall --purge --force
+done
+mkdir -p "$work/not-zoli-home"
+printf 'precious\n' > "$work/not-zoli-home/keep.txt"
+expect_failure "purge of a non-Zoli home refused" \
+    env HOME="$home" sh "$repo/install.sh" --bin-dir "$adv_bin" \
+    --zoli-home "$work/not-zoli-home" --uninstall --purge
+[ -f "$work/not-zoli-home/keep.txt" ] || fail "non-Zoli home was purged"
+ok "non-Zoli home preserved"
+expect_failure "uninstall rejects install-only options" install_adv --uninstall --version 0.1.0
+
+# --- base URL, feed and option validation happens before any download
+for bad_base in "http://example.org/releases" "http://127.0.0.1.evil.example/releases" \
+    "http://localhost.evil.example/releases" "ftp://example.org/releases" \
+    "https://user:pass@example.org/releases" "https://example.org/releases?x=1"; do
+    expect_failure "base $bad_base refused even with fixture opt-in" \
+        env HOME="$home" ZOLI_INSTALL_ALLOW_INSECURE_BASE=1 sh "$repo/install.sh" \
+        --base-url "$bad_base" --bin-dir "$work/never-bin" \
+        --zoli-home "$work/never-home" --version 0.1.0
+done
+[ ! -e "$work/never-bin/zoli" ] || fail "refused base URL still installed"
+ok "refused base URLs installed nothing"
+expect_failure "http feed URL refused" install_adv --version 0.1.0 \
+    --feed-url "http://feed.example.org/feed" --feed-key "$feed_key"
+expect_failure "feed URL on a non-443 port refused" install_adv --version 0.1.0 \
+    --feed-url "https://feed.example.org:8443/feed" --feed-key "$feed_key"
+expect_failure "feed URL with credentials refused" install_adv --version 0.1.0 \
+    --feed-url "https://user@feed.example.org/feed" --feed-key "$feed_key"
+expect_failure "short feed key refused" install_adv --version 0.1.0 \
+    --feed-url "https://feed.example.org/feed" --feed-key "AAAA"
+expect_failure "non-canonical feed key refused" install_adv --version 0.1.0 \
+    --feed-url "https://feed.example.org/feed" \
+    --feed-key "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB="
+expect_failure "force-config without feed values refused" install_adv --version 0.1.0 --force-config
+expect_failure "uppercase expected checksum refused" install_adv --version 0.1.0 \
+    --expected-sha256 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+for bad_version in "1.2" "1.2.3-" "1.2.3-.x" "1.2.3-x." "v1.2.x" "1.2.3.4"; do
+    expect_failure "version $bad_version refused" install_adv --version "$bad_version"
+done
+expect_failure "relative bin directory refused" \
+    env HOME="$home" sh "$repo/install.sh" --bin-dir relative/bin \
+    --zoli-home "$adv_home" --version 0.1.0
+expect_failure "--prefix and --bin-dir conflict refused" \
+    env HOME="$home" sh "$repo/install.sh" --prefix "$work/prefix" \
+    --bin-dir "$adv_bin" --zoli-home "$adv_home" --version 0.1.0
+expect_success "install via --prefix" \
+    env HOME="$home" ZOLI_INSTALL_ALLOW_INSECURE_BASE=1 sh "$repo/install.sh" \
+    --base-url "file://$fixture" --prefix "$work/prefix" \
+    --zoli-home "$work/prefix-home" --version 0.1.0
+[ "$("$work/prefix/bin/zoli" --version)" = "zoli 0.1.0" ] \
+    || fail "--prefix install landed in the wrong place"
+ok "--prefix installs into DIR/bin"
+
+# --- require-config and dry-run create nothing at all
+expect_failure "require-config failure installs nothing" \
+    env HOME="$home" ZOLI_INSTALL_ALLOW_INSECURE_BASE=1 sh "$repo/install.sh" \
+    --base-url "file://$fixture" --bin-dir "$work/req-bin" \
+    --zoli-home "$work/req-home" --version 0.1.0 --require-config
+[ ! -e "$work/req-bin" ] && [ ! -e "$work/req-home" ] \
+    || fail "require-config failure created directories"
+ok "require-config failure created nothing"
+expect_success "dry run with feed config plan" \
+    env HOME="$home" ZOLI_INSTALL_ALLOW_INSECURE_BASE=1 sh "$repo/install.sh" \
+    --base-url "file://$fixture" --bin-dir "$work/dry-bin" \
+    --zoli-home "$work/dry-home" --version 0.1.0 \
+    --feed-url "https://feed.example.org/feed" --feed-key "$feed_key" --dry-run
+[ ! -e "$work/dry-bin" ] && [ ! -e "$work/dry-home" ] \
+    || fail "dry run created directories"
+ok "dry run created no directories, config or binary"
+
+
 printf 'installer tests: %d passed\n' "$passed"
