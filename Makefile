@@ -39,3 +39,31 @@ npm-cache-probe:
 .PHONY: npm-guard-container
 npm-guard-container:
 	python3 tools/test-npm-guard-container.py
+
+# Phase 4 release packaging. VERSION and TARGET select one ADR-001
+# release target; the version is embedded in the binary and verified
+# again at packaging and install time.
+.PHONY: release-build package installer-test ci-recipe-test
+VERSION ?= 0.0.0-dev
+TARGET ?= x86_64-unknown-linux-musl
+SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
+
+release-build:
+	ZOLI_RELEASE_VERSION="$(VERSION)" SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" \
+		cargo build --locked --release -p zoli-cli --target "$(TARGET)"
+
+package: release-build
+	SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" python3 tools/package-release.py \
+		--version "$(VERSION)" --target "$(TARGET)" \
+		--binary "target/$(TARGET)/release/zoli" --out-dir dist
+
+# Offline installer gate: fixture archives over file:// and a local HTTP
+# server, checksum refusal, upgrade, config handling, uninstall/purge.
+installer-test:
+	sh tools/test-installer.sh
+
+# CI recipe gate: temp HOME, installer, CI PATH shims first on PATH,
+# guarded/unsupported entry points and doctor exit codes. Uses the
+# debug binary unless ZOLI_BIN points at a release build.
+ci-recipe-test:
+	sh tools/test-ci-recipe.sh

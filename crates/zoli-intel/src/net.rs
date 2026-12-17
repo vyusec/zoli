@@ -93,6 +93,19 @@ impl Http {
         max: usize,
         authorization: impl Fn(&Url) -> Result<Option<String>>,
     ) -> Result<Vec<u8>> {
+        self.get_authenticated_accept(raw, max, None, authorization)
+    }
+    /// As [`Http::get_authenticated`], with an explicit `Accept` media type
+    /// (for example the PEP 691 JSON simple-index API). The header is sent
+    /// on every redirect hop; destinations and credentials are rechecked
+    /// per hop exactly as without it.
+    pub fn get_authenticated_accept(
+        &self,
+        raw: &str,
+        max: usize,
+        accept: Option<&str>,
+        authorization: impl Fn(&Url) -> Result<Option<String>>,
+    ) -> Result<Vec<u8>> {
         let mut url = Url::parse(raw).context("invalid download URL")?;
         for hop in 0..=3 {
             ensure!(
@@ -143,6 +156,9 @@ impl Http {
                 .build()
                 .context("cannot initialize HTTPS transport")?;
             let mut request = client.get(url.clone()).header("User-Agent", "zoli/0.0.0");
+            if let Some(accept) = accept {
+                request = request.header("Accept", accept);
+            }
             if let Some(auth) = authorization(&url)? {
                 request = request.header(AUTHORIZATION, auth);
             }

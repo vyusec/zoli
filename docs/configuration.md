@@ -1,6 +1,6 @@
 # Configuration
 
-Implemented assessment, guarded npm installation (Phase 2) and Phase 3 matching foundations, 20 November 2026. Configuration lives at `$ZOLI_HOME/config.json`, default `~/.zoli/config.json`. Keep this user-owned file private (0600). Unknown keys, unsupported versions and invalid settings are errors.
+Implemented assessment, guarded npm installation (Phase 2) and Phase 3 Python guard (pip/uv/poetry/pipx), 16 December 2026. Configuration lives at `$ZOLI_HOME/config.json`, default `~/.zoli/config.json`. Keep this user-owned file private (0600). Unknown keys, unsupported versions and invalid settings are errors.
 
 ## `config.json`
 
@@ -17,7 +17,8 @@ Implemented assessment, guarded npm installation (Phase 2) and Phase 3 matching 
     "min_publish_age_hours": 24
   },
   "registries": {
-    "npm": ["https://registry.npmjs.org"]
+    "npm": ["https://registry.npmjs.org"],
+    "pypi": ["https://pypi.org"]
   },
   "analysis": {
     "max_artifact_bytes": 20971520,
@@ -32,6 +33,8 @@ Implemented assessment, guarded npm installation (Phase 2) and Phase 3 matching 
 
 This is a template, not a deployed feed endpoint/key. Feed commands require the real operator-pinned values. No environment variable, CLI flag or server response supplies or overrides that trust anchor. `inspect` can run without a config file, using default local limits and policy.
 
+The Phase 4 installer ([install.md](install.md)) writes this file only from explicit operator-supplied `--feed-url`/`--feed-key` values, only when it is absent (or with `--force-config`, keeping a backup), and never invents a deployed endpoint or key. Without a config, feed commands and `zoli doctor` refuse.
+
 | Setting | Implemented behavior |
 | --- | --- |
 | `config_version` | Required, exactly 1 |
@@ -42,6 +45,9 @@ This is a template, not a deployed feed endpoint/key. Feed commands require the 
 | `policy.min_publish_age_hours` | Guard default 24 when omitted/null; explicit integers 1–8760 override. Applies to guarded installation, not standalone assessment |
 | `analysis.*` | Positive resource ceilings; unspecified fields take the defaults above |
 | `registries.npm` | Explicit registry bases, as strings or detailed objects; public npm is included implicitly |
+| `registries.pypi` | Explicit Python index bases, as strings or detailed objects with `artifact_hosts`; public PyPI is included implicitly, with `files.pythonhosted.org` as its artifact host. Validated at config load; the guarded Python adapters acquire from one approved index (the single configured entry, public PyPI, or an `--index-url` selecting among approved entries) |
+
+`zoli select` takes its target environment from explicit command-line flags (`--python-full-version`, `--sys-platform`, `--platform-machine`, `--platform-tag`, optional ABI/marker overrides), never from the host interpreter or this configuration file; only the `analysis.*` ceilings and `policy.suspicious` above apply to it. See [Phase 3](phase3-python.md#complete-dependency-selection-milestone-3).
 
 ## Private registries and authentication
 
@@ -118,10 +124,24 @@ Use `--ci` for automatic runs so suspicious evidence blocks. npm/npx stdout, std
 
 This gate controls the initial dependency installation. The local project scripts and approved dependency scripts run with normal user permissions; their arbitrary runtime network access, nested installers and local file changes are outside this guard's protection. A direct unwrapped npm invocation is also outside it. `serve` and non-npm managers remain unimplemented.
 
+## Guarded pip installation
+
+`zoli wrap pip -- install -r requirements.txt [--target DIR] [--index-url APPROVED] [--root-extra name:extra] [--pre] [-q|-v]` supports pip 23–26 and a complete strict hash-pinned requirements set only. Every wheel is acquired from the approved index, bound to its pinned SHA-256, inspected, feed-checked, publish-age checked from PEP 691 `upload-time` (missing evidence blocks), and proven a complete selection for the target probed from pip's interpreter. Only approved bytes enter an invocation-private wheelhouse; inputs, config, feed verdicts, index listing and wheelhouse hashes are rechecked immediately before pip runs offline with `--no-index --find-links <wheelhouse> --require-hashes --no-deps --only-binary=:all: --no-cache-dir --force-reinstall --upgrade`, a sanitised `PIP_*`/`PYTHON*` environment and a private empty `PIP_CONFIG_FILE`. pip stdout, stderr and exit code are inherited; `--json wrap` is a usage error. Audit scopes are `pip_install_*`.
+
+Other pip commands, positional specs, unpinned/URL/editable/VCS/local requirements, constraint files, unapproved index or extra-index overrides, platform/python/build overrides and destination overrides other than `--target` refuse. Yanked, replaced/relisted and sdist artifacts refuse. Private-index credentials are not read implicitly; an authenticated private index fails closed until netrc configuration is wired. Installed code and `.pth`/entry-point execution after installation run with normal user permissions; a direct unwrapped pip or `python -m pip` invocation is outside this guard.
+
+## Guarded uv, Poetry and pipx installation
+
+`zoli wrap uv -- pip install -r requirements.txt [--target DIR] [--python PATH] [--system] [--index-url APPROVED]` supports uv 0.8–0.13 and the same complete hash-pinned set as pip. The target interpreter is probed from `--python`, an active `VIRTUAL_ENV`, or `python3` for `--target`/`--system`; uv environment discovery/creation and Python downloads are refused/disabled. uv runs offline with `--no-cache --no-config --no-index --find-links <wheelhouse> --require-hashes --no-deps --only-binary :all:` and sanitised `UV_*`/`PIP_*`/`PYTHON*` environment. `uv sync`/`add`/`tool`, specs, extra indexes, find-links, constraints and platform claims refuse. Audit scopes are `uv_install_*`.
+
+`zoli wrap poetry -- install --no-root [--only/--with/--without GROUP] [-E EXTRA] [--venv PATH] [--index-url APPROVED]` supports Poetry 2.x with an existing `poetry.lock` (lock-version 2.x) and an existing target venv. Declared and locked sources must already be the approved index; git/directory/file/URL sources and root-package builds refuse. Poetry runs in a private staging copy (user files unmodified) whose only source is a loopback index serving the approved wheelhouse, with recomputed lock content-hash, private cache/config/data directories, keyring disabled and sanitised `POETRY_*` environment. Audit scopes are `poetry_install_*`.
+
+`zoli wrap pipx -- install name[extras]==version -r requirements.txt [--python PATH] [--force] [--suffix S]` supports pipx 1.7–1.x through its uv backend only (uv must be on PATH; the pip backend refuses because shared-pip maintenance can download unapproved code). The spec must be in the complete hash-pinned set; pipx receives the approved wheel file and `--pip-args` confining uv offline to the wheelhouse. Only pipx destination directories (`PIPX_HOME`/`PIPX_BIN_DIR`/`PIPX_MAN_DIR`) are preserved from the environment. Unpinned/URL/editable specs, `--pip-args`, `--preinstall`, `--global` and interpreter downloads refuse. Audit scopes are `pipx_install_*`.
+
 ## Shell integration and doctor
 
 `zoli shims install --shell bash|zsh|fish` writes `$ZOLI_HOME/shims/zoli.<shell>`, backs up the rc file, and edits only its marked block; fish uses a dedicated `~/.config/fish/conf.d/zoli.fish`. `uninstall` removes only Zoli's block/file. Unbalanced or duplicated markers refuse without changes.
 
 `zoli shims install --ci` writes one executable per supported manager to `$ZOLI_HOME/shims/bin`, prints the directory, and appends it to `$GITHUB_PATH` when that file is present. Prepend the directory to `PATH` for scripts and CI. `uninstall --ci` removes only the known shims and leaves foreign files in place.
 
-`zoli doctor` checks the Zoli home, config/permissions, verified feed freshness, audit tail, npm 10 resolution, shell/CI shims and the current project's npm inventory. It exits 10 when a blocking prerequisite is missing; warnings (for example, shims not installed) do not grant or deny installation by themselves. `--json` emits schema 1.
+`zoli doctor` checks the Zoli home, config/permissions, verified feed freshness, audit tail, npm 10, supported pip resolution, uv/poetry/pipx presence and versions (missing tools skip), shell/CI shims and the current project's npm inventory. It exits 10 when a blocking prerequisite is missing; warnings (for example, shims not installed) do not grant or deny installation by themselves. `--json` emits schema 1.

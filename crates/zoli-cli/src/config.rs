@@ -32,10 +32,19 @@ enum RegistryEntry {
 #[serde(default, deny_unknown_fields)]
 pub struct Registries {
     npm: Vec<RegistryEntry>,
+    #[serde(default)]
+    pypi: Vec<RegistryEntry>,
 }
 impl Registries {
     pub fn entries(&self) -> Result<Vec<Registry>> {
-        self.npm
+        Self::convert(&self.npm)
+    }
+    /// Approved Python indexes; public PyPI is added by the client.
+    pub fn pypi_entries(&self) -> Result<Vec<Registry>> {
+        Self::convert(&self.pypi)
+    }
+    fn convert(entries: &[RegistryEntry]) -> Result<Vec<Registry>> {
+        entries
             .iter()
             .map(|r| match r {
                 RegistryEntry::Url(url) => Ok(Registry {
@@ -78,8 +87,13 @@ impl Config {
     }
     pub fn load() -> Result<(PathBuf, Self)> {
         let home = Self::home()?;
-        let bytes = read_bounded(&home.join("config.json"), 1 << 20)
-            .context("cannot read Zoli config.json; configure a pinned feed URL/key first")?;
+        let path = home.join("config.json");
+        let bytes = read_bounded(&path, 1 << 20).with_context(|| {
+            format!(
+                "cannot read Zoli config at {}; install with --feed-url/--feed-key or write a pinned feed URL/key there first (see docs/install.md)",
+                path.display()
+            )
+        })?;
         let config: Self = serde_json::from_slice(&bytes).context("invalid Zoli configuration")?;
         ensure!(
             config.config_version == 1,
@@ -106,6 +120,19 @@ impl Config {
                 && l.worker_memory_bytes > 0,
             "analysis resource limits must be positive"
         );
+        // Approved Python indexes are validated even before the pip
+        // adapter lands, so a bad destination fails at config load.
+        for registry in config.registries.pypi_entries()? {
+            zoli_intel::net::Endpoint {
+                url: registry.url.clone(),
+                allow_private_network: registry.allow_private_network,
+                ca_file: registry.ca_file.clone(),
+            }
+            .parsed()?;
+            for host in &registry.artifact_hosts {
+                host.parsed()?;
+            }
+        }
         if config.feed.is_some() {
             config.key()?;
             config.feed_http()?;

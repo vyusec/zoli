@@ -2,6 +2,278 @@
 
 Each entry records what was actually run, the results, and what the evidence does not show.
 
+## Hosted macOS worker false-block fix — 17 December 2026
+
+Hosted CI (push and pull_request) failed on `macos-latest` only
+(Ubuntu, cargo-deny and clippy green):
+`malicious_suspicious_young_and_stale_never_install` expected the
+interactive suspicious-warn install to exit 0 and got exit 12, with
+the benign `fixture` wheel reporting
+`inspection_worker_failed_or_exceeded_resource_budget` while the
+suspicious `child` wheel inspected normally. Root cause: the worker
+supervisor treated a single missing sysinfo memory sample as a
+budget breach and killed the worker. On macOS sysinfo enumerates
+every PID and a refresh can transiently miss a just-spawned worker
+(or fail when the process count grows mid-enumeration, common on a
+parallel-test runner), so a healthy worker was killed and a benign
+wheel false-blocked — a product bug, not a test or budget problem
+(the 512 MiB / 120 s budgets were nowhere near reached). Fix:
+missing samples are tolerated for at most 2 seconds; persistent
+unavailability, any present over-limit sample, and the deadline
+still kill fail-closed. Regression unit tests cover transient
+missing, persistent missing, over-limit and deadline cases.
+Local evidence: worker unit tests 3 passed; `pip_guard` 10 passed,
+1 ignored. **Hosted macOS rerun is pending** — this entry does not
+claim hosted green.
+
+## Phase 4 heavy testing, usability and performance — 17 December 2026
+
+Adversarial re-test of the installer, release workflow, CLI usability and
+release-binary performance. Environment: Linux x86_64 (AMD EPYC 9D25,
+1.5 shared CPUs, 8 GiB RAM), Rust/Cargo 1.98.0, Python 3.12.3, pip 24.0,
+uv 0.13.17, Poetry 2.5.3, pipx 1.21.5 (throwaway venv `/tmp/zoli-tools`),
+Node v24.22.1, npm 10.9.4, ShellCheck 0.12.0, actionlint 1.7.12.
+Builds/tests ran sequentially with `CARGO_BUILD_JOBS=1`,
+`RUST_TEST_THREADS=1` and `nice -n 15`; no hard CPU cap is claimed.
+All fixtures are synthetic; installer network behaviour was exercised
+only over `file://` and 127.0.0.1 HTTP. **The hosted release workflow,
+macOS release builds and healthy deployed-feed acceptance were NOT
+executed** — no tag was pushed and nothing was published.
+`.github/workflows/release.yaml` remains local-only: the Muse GitHub
+App lacks Workflows permission, so it is not on PR #1 and a human must
+push it before any tag can build a release.
+
+Installer bugs found and fixed fail-closed, each with a permanent check
+in `tools/test-installer.sh` (37 → 102 checks): duplicate archive
+members could smuggle a second `zoli` entry past the closed-set check,
+and a missing `LICENSE`/`NOTICE` or a symlinked/device member was
+accepted — the archive must now contain exactly one regular-file
+`zoli`, `LICENSE` and `NOTICE`; the install record now binds binary
+path as well as digest, so an identical binary at an unrecorded path
+refuses; the foreign-binary guard runs before anything is created;
+`--purge` refuses `/`, `$HOME`, top-level directories, paths containing
+`$HOME` and any `.`/`..` component path (e.g. `$HOME/..`) even with
+`--force`; non-canonical feed keys (not a 32-byte base64 encoding),
+credential/query-bearing base URLs and `--force-config` without feed
+values refuse before download; curl redirects are pinned to HTTPS;
+install-only options on `--uninstall` refuse instead of being ignored.
+New adversarial coverage also proves: wrong-version binary inside a
+correctly checksummed archive, traversal/nested members, corrupt
+archive with matching checksum, duplicate/missing/malformed
+`SHA256SUMS` entries, modified/symlinked binary install and uninstall
+refusal, downgrade through the same checks, shim-uninstall failure
+keeping the binary, dry-run purity (no directories created),
+`--require-config` creating nothing, remote non-HTTPS bases refused
+even with the fixture opt-in (including `127.0.0.1.evil.example`
+lookalikes), feed URL/key validation, `--prefix` install, and
+uninstall keeping config, cache and audit log.
+
+Release workflow review found and fixed: the musl `ldd` check rejected
+statically linked binaries (`ldd` prints `statically linked`, not
+`not a dynamic executable` — proven against the local static-pie
+binary, where the old logic fails and the new logic passes); the macOS
+x86_64 architecture grep matched the file path itself and was vacuous
+— both macOS checks now anchor on the Mach-O description;
+`upload-artifact`/`download-artifact` were major-tag pinned and are
+now SHA-pinned (v4.6.2/v4.3.0, verified against upstream tags with
+`git ls-remote`); the checksum merge silently deduplicated with
+`sort -u` and now requires exactly the three ADR-001 archives plus
+`install.sh`, each with a one-line `SHA256SUMS` naming its archive
+(simulated locally: good merge verifies, an extra artifact directory
+refuses); prerelease versions reject empty identifiers; embedded
+shell is ShellCheck-clean under actionlint (the previous
+`grep -q` pipe races are gone); the Linux leg runs `make
+installer-test`; publishing now needs a workspace test job in the
+same workflow, since the separate CI workflow cannot gate a release.
+Matrix is unchanged: static x86_64 musl, macOS x86_64 cross-built on
+arm64 with architecture verification, macOS arm64, no Linux arm64;
+permissions stay `contents: read` with `contents: write` only on the
+publish job; `workflow_dispatch` remains a dry run.
+
+Usability pass (fresh `HOME`, documented commands run literally):
+subcommand help was blank or stale — `wrap` now lists
+npm/npx/pip/uv/poetry/pipx and the refusing managers,
+check/inspect/scan/shims arguments are documented, `serve` no longer
+claims to be a Phase 2 proxy, and the global `--ci` flag explains its
+shims meaning; usage errors name the supported surface; config errors
+name the config path and next step; `doctor` no longer stops at a
+missing Zoli home — a fresh user sees home/config/feed/tool/shim
+blockers with next steps in one run (exit 10); CI shims fail closed
+with an actionable message when `zoli` is not on `PATH`. Exit codes
+verified against the docs: 0 allow/warn, 1 runtime/config, 2 usage,
+3 unimplemented, 10 block/doctor, 12 incomplete. README/progress
+stale claims fixed.
+
+Performance (release binary, GNU build of current code, 9,406,592
+bytes; median of 5–15 runs; synthetic fixtures; shared-CPU machine,
+so treat absolutes as upper bounds): two pathological costs were
+found and fixed with no behaviour change. The inspection worker was
+polled with a fixed 50 ms sleep, taxing every artifact ~50 ms;
+backoff polling (1→50 ms, same deadline/memory checks) took a small
+wheel inspect from 54.5 ms to 6.8 ms and `select` over 200
+distributions from 10,318 ms to 852 ms. Doctor probed tools
+sequentially (~1,215 ms; Poetry ~537 ms and pip ~360 ms dominate);
+concurrent probes with deterministic order and fail-closed panic
+handling measure ~1,023 ms here, bounded by the slowest tool on
+less contended machines.
+
+| Measurement | Median | Fixture |
+| --- | ---: | --- |
+| `--version` / `--help` startup | 2.1 / 2.2 ms | — |
+| `inspect` small wheel | 6.8 ms | 900 B wheel, 1 module |
+| `inspect` large wheel | 220 ms | 170,460 B wheel, 1,001 files, 3.78 MiB Python source |
+| `select` 200 distributions | 852 ms | 200-wheel dependency chain, ~4.3 ms/distribution |
+| `doctor` (tools on PATH) | ~1,023 ms | npm 10.9.4, pip 24.0, uv/Poetry/pipx present |
+| `status`/`check`, 20,000-record feed | ~355 ms | signed synthetic publication, match and no-match alike |
+| `wrap pip` vs raw pip | 1,042 ms vs 576 ms | same two-wheel hash-pinned set, offline; guard overhead ~466 ms (+81% on this small fixture, dominated by feed verification and pip probing) |
+
+Budgets this evidence supports: startup and single-artifact inspect
+are single-digit milliseconds; inspection scales with source size
+(~17 MiB/s on this machine, so the 8 MiB source limit bounds a wheel
+inspect to roughly half a second); selection is a few milliseconds
+per distribution; feed load/verify/parse at real-feed scale
+(~20k records) is ~0.36 s per invocation and is the dominant fixed
+cost of guarded installs — accepted as the price of verifying the
+signed feed on every run, with no analysis-result cache. The two
+ignored timing tests (`large_feed_status_and_check_timing`,
+`wrap_pip_overhead_versus_raw_pip`) reproduce the feed and pip
+numbers; they are manual baselines, not CI gates.
+
+| Check | Executed result |
+| --- | --- |
+| `make installer-test` | **102 checks passed** (was 37) |
+| `make ci-recipe-test` (debug and release binaries) | **12 checks passed** each |
+| Real-archive install | Existing locally packaged musl archive (`zoli-0.1.0-dev-x86_64-unknown-linux-musl.tar.gz`, SHA-256 `f73a49fe…`, built 16 December with the zig `cc` musl wrapper documented above; zig/musl-tools are not available in this environment now, so the archive was reused, not rebuilt) installed via `file://` with `--expected-sha256` and `--require-config`; `file` reports static-pie, `ldd` reports statically linked, `--version` matches, doctor exits 10 with config ok and feed failing closed |
+| Deterministic packaging | `tools/package-release.py` run twice on the same binary with fixed `SOURCE_DATE_EPOCH` produced byte-identical archives |
+| Shell/workflow lint | ShellCheck 0.12.0 clean on `install.sh`, `tools/test-installer.sh`, `tools/test-ci-recipe.sh`; actionlint 1.7.12 (with ShellCheck) clean on `release.yaml` and `ci.yaml`; YAML parsed; merge and verify steps simulated locally |
+| Full workspace tests (real pip/uv/Poetry/pipx/npm present) | **241 passed, 0 failed, 3 ignored** (manual timing baselines), across 41 test binaries |
+| Clippy `--workspace --all-targets --locked -D warnings`, `cargo fmt --all --check`, conformance `--verify` (9 families), `make deny` | All passed; `advisories ok, bans ok, licenses ok, sources ok` |
+
+Limits of this evidence: the hosted release workflow has still never
+run, so macOS builds (including the x86_64 cross-build), runner
+`musl-tools`, artifact upload/download and `gh release create` are
+defined, linted and locally simulated in part, but unexecuted;
+`release.yaml` is local-only and not on PR #1. The musl archive
+reused here predates the Phase 3 hardening commits; the current code
+was measured as a GNU release build. Installer network behaviour was
+not exercised against real GitHub release URLs. Performance numbers
+come from one shared-CPU machine and synthetic fixtures; they are
+budgets, not guarantees. Healthy deployed-feed acceptance remains
+open.
+
+
+## Phase 3 heavy testing and hardening — 17 December 2026
+
+Adversarial re-test of the Python guard with real tools present. Environment: Linux x86_64, Rust/Cargo 1.98.0, Python 3.12.3, pip 24.0, Node v24.22.1, npm 10.9.4, cargo-deny 0.20.2. uv 0.13.17, Poetry 2.5.3 and pipx 1.21.5 were installed from PyPI into a throwaway venv (`/tmp/zoli-tools`, `ZOLI_TEST_TOOLS_BIN` set) — the only live-PyPI use; all package fixtures are synthetic inert wheels/tarballs on controlled local HTTPS indexes, with marker-file side-effect checks and no real exfiltration. Commands ran sequentially with `CARGO_BUILD_JOBS=1`, `RUST_TEST_THREADS=1` and `nice -n 15`; no hard CPU cap is claimed.
+
+Bugs found by new adversarial probes and fixed fail-closed, each with a permanent regression test: (1) credential exfiltration through `requests.Session()`/`httpx.Client()` object methods was not flagged — network-object methods are now tracked (including `with ... as`, chained constructors, `sendmail`/`storbinary`); (2) shell download/decode-to-exec literals (`curl … | sh`, `wget … | bash`, `base64 … | sh`) inside `os.system`/`subprocess` produced no finding; (3) credential env names split across concatenated literals (`os.getenv('API_' + 'TOKEN')`) evaded the secret check; (4) taint stored via attributes/subscripts (`self.token`, `d['t']`) or returned from a helper function was lost; (5) dynamic-import aliases (`__import__('requests')`, `importlib.import_module('subprocess')`) did not canonicalize; (6) disguised executables/nested archives/shebang scripts behind data extensions were not magic-checked (only retained entries were), and opaque payloads inside `.dist-info` were exempted — entry-prefix magic now applies to every file; (7) `.pyw` sources were unscanned data files; (8) root `sitecustomize.py`/`usercustomize.py` startup hooks had no finding (new medium rule `ZOLI-PY-104`); (9) case-colliding paths (`Fixture/` vs `fixture/`), trailing-dot/space components and Windows reserved names were accepted although the installed path would differ on case-insensitive/Windows filesystems.
+
+New tests: `adversarial_flow_and_content_variants_are_caught` and `disguised_opaque_content_and_dist_info_payloads_refuse` (wheel inspection, with benign lookalikes staying clean), `adversarial_wheel_corpus_never_reaches_pip` (CI-mode pip guard: session exfiltration, shell download-to-exec, base64-to-exec and executable `.pth` block with exit 10; native extension, nested archive, tampered `RECORD`, unknown extra, conflicting and unreachable transitive dependencies refuse incomplete with exit 12; degraded feed blocks, unmatched pin hash refuses, marker-inapplicable dependency installs; target never created in refusal cases), `e2e_ci_shims_doctor_install_audit_uninstall` (CI shims install → doctor feed/config/pip ok → shimmed pip install → ordered `pip_install_*` audit scopes → unsupported `pip download` refuses exit 2 → shim uninstall), and `python_index_cannot_redirect_to_unapproved_artifact_host` (index link or approved-host redirect to an unapproved artifact host refuses without contacting it).
+
+| Check | Executed result |
+| --- | --- |
+| `cargo test -p zoli-inspect --locked` | **12 wheel tests passed** (2 new), plus the npm inspection suite |
+| `cargo test -p zoli-cli --test pip_guard --test python_adapters` (real pip/uv/Poetry/pipx) | **10 + 8 passed**, including benign installs/imports/entry points for all four managers and the new corpus/E2E tests |
+| `cargo test -p zoli-cli --test npm_guard --test npm_adhoc` (real npm) | **9 + 10 passed**: malicious/young transitive packages never install, warm-cache poisoning blocked, benign locked/ad-hoc/npx installs succeed |
+| `cargo test -p zoli-cli --test registry` | **6 passed** (1 new) |
+| `cargo test --workspace --locked` (real pip/uv/Poetry/pipx/npm present) | **238 passed, 0 failed, 1 ignored** (the manual timing baseline), across 41 test binaries |
+| Clippy `--workspace --all-targets --locked -D warnings`, `cargo fmt --all --check`, conformance `--verify` (9 families), `make deny` | All passed; `advisories ok, bans ok, licenses ok, sources ok` |
+
+Limits of this evidence: local findings remain *suspicious* policy — they block in CI mode and warn interactively, by design; the corpus asserts CI blocking. Lexical flow is still not an AST/import-graph proof: `getattr`-style indirection, cross-file flows and runtime-constructed names can evade it, and the feed/age/hash/selection gates are the primary install controls. Native/bytecode wheels still refuse completion. Only the tool versions above were run; no live-PyPI package install, macOS/Windows run or hosted CI was executed in this pass. Healthy deployed-feed acceptance remains open.
+
+## Hosted CI first run for Phase 3 + Phase 4, and fixes — 16 December 2026
+
+The first hosted CI run on the Phase 3 + Phase 4 branch failed three jobs for two reasons; rustfmt/Clippy passed. (1) `test` on Ubuntu and macOS: one test, `shims_and_doctor_cover_python_adapters`, expected doctor to report pipx `ok` whenever pipx is installed, but both runners ship pipx without uv, so doctor correctly reported `warn` ("guarded pipx also requires uv on PATH") — the test assumed the developer machine's tool mix. The test now derives the expected status from the environment the doctor subprocess actually sees (absent `skip`, supported `ok`, present-but-unsupported or pipx-without-uv `warn` with the detail naming uv), and the adapter tests skip on unsupported tool versions as well as absent tools. Doctor behavior is unchanged. (2) `cargo-deny` advisories: curve25519-dalek 5.0.0 (RUSTSEC-2026-0620), serde_json 1.0.154 (RUSTSEC-2026-0649/0650/0659) and url 2.5.8 (RUSTSEC-2026-0592) were vulnerable, and pin-project-lite 0.2.17 plus serde/serde_core/serde_derive 1.0.229 were yanked. Targeted `cargo update` moved curve25519-dalek to 5.1.0, serde_json to 1.0.157, url to 2.5.9 (with form_urlencoded 1.2.3), pin-project-lite to 0.2.19 and serde/serde_core/serde_derive to 1.0.230; no manifest constraint blocked an upgrade and no manifest changed. Pre-existing duplicate-version warnings remain, as before.
+
+Local re-validation after the fixes (sequential, `CARGO_BUILD_JOBS=1`, `RUST_TEST_THREADS=1`, `nice -n 15`): `make deny` with cargo-deny 0.20.2 (the CI pin, installed locally) reports `advisories ok, bans ok, licenses ok, sources ok`; the doctor test passes in a simulated runner mix (pipx present, uv absent); `python_adapters` 8 passed (real uv/Poetry/pipx absent locally, so the tool tests skip-pass); full workspace **233 passed, 0 failed, 1 ignored**; `cargo fmt --all --check` and Clippy `--workspace --all-targets --locked -D warnings` clean. The hosted rerun is pending push of these fixes — hosted green is not claimed here.
+
+## Phase 4 install/CI — 16 December 2026
+
+Phase 4 adds the release matrix workflow (`.github/workflows/release.yaml`: `vX.Y.Z` tag builds and publishes, `workflow_dispatch` is a dry run; exactly the ADR-001 targets — static `x86_64-unknown-linux-musl`, `x86_64-apple-darwin`, `aarch64-apple-darwin`, no Linux arm64), deterministic packaging (`tools/package-release.py`, fixed uid/gid/mode/mtime, closed member set, binary `--version` verified), a POSIX checksum-pinned installer (`install.sh`) with uninstall, and the GitHub Actions recipe in [install.md](install.md). Release versions are embedded at build time via `ZOLI_RELEASE_VERSION`; the installer refuses a binary whose `--version` does not match its archive. No release signature exists yet; checksum pinning is the gate, signing is Phase 5 work. The repository carries no deployed feed endpoint/key, so the installer writes config only from explicit operator `--feed-url`/`--feed-key` values and never overwrites an existing config without `--force-config` (with backup).
+
+Environment: Linux x86_64 (Ubuntu 24.04), Rust/Cargo 1.98.0 (pinned toolchain; `x86_64-unknown-linux-musl` target added with rustup). `musl-tools` could not be installed through apt in this environment, so ring's C compilation used a local zig 0.14.1 `cc -target x86_64-linux-musl` wrapper; the hosted workflow installs `musl-tools` on the runner instead. Commands ran sequentially with `CARGO_BUILD_JOBS=1`, `RUST_TEST_THREADS=1` and `nice -n 15`; no hard CPU cap is claimed. No new Rust dependency was added.
+
+| Check | Result |
+| --- | --- |
+| `make package VERSION=0.1.0-dev TARGET=x86_64-unknown-linux-musl` | Release build finished in 6m39s; binary 9,410,704 bytes, `file` reports ELF x86-64 `static-pie linked`, stripped; `ldd` reports `statically linked`; `--version` reports `zoli 0.1.0-dev` |
+| Packaged archive | `dist/zoli-0.1.0-dev-x86_64-unknown-linux-musl.tar.gz`, 4,093,169 bytes, SHA-256 `f73a49fea3635db251806a026e527ddfb4a9714a2cfbfb1734808a601ad0ea07`, recorded in `dist/SHA256SUMS`; packaging the same inputs twice produced identical archive bytes |
+| Real-archive installer run (local `file://` fixture, `--expected-sha256` pinned) | Installed, wrote mode-0600 config, `--version` matched, `doctor --json` exited 10 with config ok and feed failing closed (no verified cache); uninstall removed the binary and kept the config |
+| `make installer-test` | **37 checks passed**: dry run, missing/`latest` version refusal, unsupported platform, insecure-base refusal, `--require-config`, install/reinstall/upgrade, config keep/force-with-backup, tampered archive and wrong pinned checksum refusal with the previous binary untouched, unexpected archive member refusal, foreign binary preservation, local HTTP fixture install, modified-binary uninstall refusal, shim uninstall attempts, keep-vs-purge |
+| `make ci-recipe-test` (debug binary and musl release binary) | **12 checks passed** each: checksum-pinned fixture install, CI shims for every manager appended to `GITHUB_PATH`, npm resolving through the shim, unsupported npm invocation and unpinned pip spec refused (exit 2), pnpm refused (exit 3), doctor exit 10 without a verified feed and without configuration |
+| Shell/workflow lint | `sh -n` and ShellCheck 0.10.0 clean on `install.sh` and both test scripts; actionlint 1.7.7 clean on `release.yaml` and `ci.yaml`; workflow YAML parsed and embedded bash blocks syntax-checked |
+| Rust gates | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, fixture conformance verification, and the full workspace test suite (234 tests listed) all passed. `cargo-deny` is not installed in this environment, so `make ci`'s deny step was not run; no dependency changed |
+
+Limits of this evidence: the hosted release workflow has never run — no tag was pushed and no release published — so the macOS release builds (including the x86_64 cross-build on an arm64 runner), the runner-side `musl-tools` build, artifact merge and `gh release create` steps are defined and linted but unexecuted. The local musl binary was compiled with zig's musl headers rather than the runner's `musl-tools`. Installer network behaviour was exercised only against `file://` and 127.0.0.1 HTTP fixtures, not the real GitHub release URLs. Healthy deployed-feed acceptance from earlier phases remains open; doctor correctly blocks without it.
+
+## Phase 3 adapters milestone — 16 December 2026
+
+This closes milestone 5 of the [five-part Phase 3 acceptance checklist](phase3-python.md#acceptance-milestones): **100% of that checklist** in total, completing Phase 3 locally. It adds guarded uv (`uv pip install -r requirements.txt`), Poetry (`poetry install --no-root` from a lock, via a private staging copy whose only source is a loopback index serving the approved wheelhouse, with the lock content-hash recomputed by `zoli-pms::poetry`) and pipx (`pipx install name==version -r requirements.txt`, uv backend only) adapters reusing the pip guard core, plus `uv`/`poetry`/`pipx` shell/CI shims and doctor checks. Phase 4 and healthy deployed-feed acceptance remain open.
+
+Environment: Linux x86_64, Rust/Cargo 1.98.0 (pinned toolchain), Python 3.12.3. uv 0.13.16, Poetry 2.5.3 and pipx 1.21.5 were installed into a throwaway venv outside the repository (`pip install uv poetry pipx`; exact versions above) and put on PATH for the real-tool tests; they are not repository dependencies, and the tests skip cleanly when a tool is absent. Commands ran sequentially with `CARGO_BUILD_JOBS=1`, `RUST_TEST_THREADS=1` and `nice -n 15`; no hard CPU cap is claimed. One new dependency: `toml` 0.9 (MIT/Apache-2.0) for Poetry pyproject/lock parsing in `zoli-pms`. No live PyPI was contacted for package installs (the throwaway tool venv installation itself used PyPI); package fixtures are synthetic wheels on a controlled local HTTPS PEP 691 index.
+
+| Check | Executed result |
+| --- | --- |
+| `cargo test -p zoli-cli --test python_adapters` (real uv/Poetry/pipx on PATH) | **8 passed**: uv installs the approved wheelhouse to `--target` and into a venv and imports, with evil `uv.toml`/`pyproject.toml`/`UV_*` environment, warm cache and pre-installed same-version bytes unable to redirect, uv making no index requests, and exact audit scopes; uv failure status/output preserved and audited; `uv sync`/`tool`, specs, extra-index and unapproved index refuse as usage errors; malicious feed, younger-than-24h, yanked, relisted and changed-requirements cases never install. pipx installs the approved app (entry point runs, dependency in the app venv) despite evil backend/cache/index environment, with no index requests by pipx; unpinned/`--pip-args`/pip-backend/`run` refusals and a malicious verdict create no venv or entry point. Poetry installs locked main+dev groups by default (optional extra package excluded) and `--only main -E plug` into a second venv, despite evil cache/config/repository environment, with Poetry making no requests to the approved index; root install, other commands, `--dry-run` and git-sourced locks refuse, and malicious verdict / lock changed during acquisition install nothing. CI shims for `uv`/`poetry`/`pipx` are written and `doctor --json` reports each tool ok |
+| `cargo test -p zoli-pms --lib` | **9 passed**, including Poetry lock/pyproject parsing, staging source rewrite, and content-hash agreement with a fixture generated by Poetry 2.5.3 |
+| `cargo test -p zoli-cli --test pip_guard` | **8 passed** after generalising the pip guard core for the adapters (no behaviour change) |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Passed |
+| `cargo fmt --all --check` and `python3 tools/generate-conformance.py --verify` | Passed (9 fixture families consistent) |
+| `cargo test --workspace --locked` (tools on PATH) | **233 passed, 0 failed, 1 ignored** (the manual timing baseline), including real-npm, real-pip and real-uv/Poetry/pipx suites |
+
+Limits of this evidence: wheels, the index and the Poetry project/lock are synthetic/controlled-local fixtures; no live PyPI package install, real-world lockfile corpus, hosted CI, macOS/Windows run, authenticated private index or `make ci` dependency-policy step (cargo-deny is not installed here) was executed in this pass. Supported ranges are uv 0.8–0.13, Poetry 2.x and pipx 1.7–1.x by policy, but only uv 0.13.16, Poetry 2.5.3 and pipx 1.21.5 were run. `uv sync`/`uv.lock`, Poetry root-package builds and pipx's pip backend are refused, not guarded. Native/bytecode wheels still refuse completion during inspection. The final recheck narrows but cannot eliminate the race between recheck and tool start against a hostile local writer, matching the npm/pip guards' stated boundary; pipx byte origin relies on the 0700 private wheelhouse because `--require-hashes` cannot pass through pipx name determination.
+
+## Phase 3 guarded pip milestone — 16 December 2026
+
+This closes milestone 4 of the [five-part Phase 3 acceptance checklist](phase3-python.md#acceptance-milestones): **80% of that checklist** in total. It adds PEP 691 JSON simple-index listing (yanked state and `upload-time` publish-age evidence, with PEP 503 HTML as no-age-evidence) to `zoli-proxy::python`, an `Accept`-header variant of the approved HTTPS transport, and `zoli wrap pip -- install -r requirements.txt`: complete hash-pinned assessment (acquisition, inspection, feed, age, selection for pip's probed interpreter target), an invocation-private approved wheelhouse, a final input/config/feed/index/wheelhouse recheck, and real pip execution offline with sanitised environment/config and preserved output/status. `pip` joins the shell/CI shims and `doctor`. uv/poetry/pipx followed in milestone 5; Phase 4 remains open.
+
+Environment: Linux x86_64, Rust/Cargo 1.98.0 (pinned toolchain), Python 3.12.3, pip 24.0. Commands ran sequentially with `CARGO_BUILD_JOBS=1`, `RUST_TEST_THREADS=1` and `nice -n 15`; no hard CPU cap is claimed. No new dependency was added and no live PyPI was contacted.
+
+| Check | Executed result |
+| --- | --- |
+| `cargo test -p zoli-cli --test pip_guard` | **8 passed** (real pip): approved wheelhouse installs to `--target` and imports, with pip making no network requests and exact audit scopes; warm pip cache, evil `PIP_*`/pip.conf/find-links, pre-installed same-version bytes and `PYTHONPATH` sitecustomize cannot redirect or execute; malicious feed, CI-suspicious, younger-than-24h, missing upload-time and stale feed (zero index requests) never install, while interactive suspicious warns and installs; relisted digest, yanked file, replaced bytes behind the advertised digest and sdist pin refuse; requirements or feed changed during acquisition abort before pip; unpinned/unsupported inputs refuse as usage errors and a missing transitive dependency is incomplete (12), all without creating the target; pip failure status/output preserved and audited; a real venv's pip installs into its own environment and imports |
+| `cargo test -p zoli-proxy` | **10 passed** (2 new): PEP 691 JSON listing carries yanked/upload-time and refuses malformed API versions; HTML listing carries no upload-time evidence |
+| `cargo test -p zoli-cli --test shell_doctor --test cli --test selection --test wheel_inspect` | Passed, including the new `pip` CI shim and doctor pip check |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Passed after fixing lints in the new code |
+| `cargo fmt --all --check` and `python3 tools/generate-conformance.py --verify` | Passed (9 fixture families consistent) |
+| `cargo test --workspace --locked` | **219 passed, 0 failed, 1 ignored** (the manual timing baseline), including the real-npm guard/ad-hoc and real-pip suites |
+
+Limits of this evidence: wheels and the index are synthetic/controlled-local HTTPS fixtures; no live PyPI download, real-world wheel corpus, hosted CI, macOS/Windows run, authenticated private index or `make ci` dependency-policy step (cargo-deny is not installed here) was executed in this pass. Supported pip majors are 23–26 by policy, but only pip 24.0 was run. Native/bytecode wheels still refuse completion during inspection, so platform wheels with compiled extensions are incomplete by design until a later gate decides otherwise. The final recheck narrows but cannot eliminate the race between recheck and pip start against a hostile local writer, matching the npm guard's stated boundary.
+
+## Phase 3 selection milestone — 16 December 2026
+
+This closes milestone 3 of the [five-part Phase 3 acceptance checklist](phase3-python.md#acceptance-milestones): **60% of that checklist** in total, not a claim of Python installation protection. It adds PEP 440 version/specifier semantics for selection (`zoli-intel::pep440`, separate from Go feed matching), PEP 508 requirement and marker parsing/evaluation, extras propagation, target tag/`Requires-Python` agreement and complete-selection accounting (`zoli-pms::selection`), `Requires-Python` recording plus PEP 440-equivalent `METADATA` version agreement in wheel inspection, and the audited `zoli select` CLI over local wheels with optional strict requirements-pin cross-checks. Guarded pip, uv/poetry/pipx and Phase 4 remain open.
+
+Environment: Linux x86_64, Rust/Cargo 1.98.0 (pinned toolchain). Commands ran sequentially with `CARGO_BUILD_JOBS=1`, `RUST_TEST_THREADS=1` and `nice -n 15`; `systemd-run --user` was unavailable on this machine (no user bus), so no hard CPU cap is claimed. No new dependency was added.
+
+| Check | Executed result |
+| --- | --- |
+| `cargo test -p zoli-intel --lib pep440` | **4 passed**: PEP 440 ordering chain from the specification, equivalence, malformed-version refusal, specifier semantics (prefix, compatible release, ordered-boundary and prerelease rules) and malformed-specifier refusal |
+| `cargo test -p zoli-pms --test selection` | **13 passed**: complete transitive selection with marker skips recorded, missing/extra/conflicting/duplicate refusal, transitive extras propagation and unknown/undeclared extras, URL-requirement refusal without credential leakage, marker truth table and unsupported marker refusal, requirement forms, wheel-tag compatibility matrix including manylinux/macosx floors, `Requires-Python` refusal, prerelease policy, cycles/self-dependencies, missing metadata/invalid target, version equivalence and resource bounds |
+| `cargo test -p zoli-inspect --test wheel` | **10 passed** (1 new): `Requires-Python` recorded, `1.0.0` metadata accepted for a `1.0` identity, local-version mismatch and duplicate `Requires-Python` refused, plus the milestone 2 wheel suite |
+| `cargo test -p zoli-cli --test selection` | **2 passed**: `zoli select` proves a complete selection with extras and requirements pins, exact audit agreement, extra-distribution and missing-dependency incompleteness (exit 12), pinned-hash mismatch (12) and source-distribution usage refusal (2) |
+| `cargo clippy -p zoli-intel -p zoli-pms -p zoli-inspect -p zoli-cli --all-targets --locked -- -D warnings` | Passed after fixing two lints in the new code |
+| `cargo fmt --all` | Applied; formatting is clean |
+| `cargo test --workspace --locked` | **207 passed, 0 failed, 1 ignored** (the manual timing baseline; 208 listed tests), including the real-npm guard and ad-hoc suites |
+
+Limits of this evidence: all wheels, metadata and targets are synthetic fixtures; no live PyPI download, real-world wheel corpus, hosted CI, macOS run, real pip execution or `make ci` (which also needs Go fixture provenance and cargo-deny) was executed in this pass. Tag compatibility is a documented fail-closed subset of `packaging.tags`, not a proof against every platform tag family; unknown families require exact platform-tag listing. Selection proves accounting over the supplied pinned set only — it does not resolve from an index, check the feed, or authorize installation.
+
+## Phase 3 wheel milestone — 16 December 2026
+
+This closes milestone 2 of the [five-part Phase 3 acceptance checklist](phase3-python.md#acceptance-milestones): **40% of that checklist** in total, not a claim of Python installation protection. It adds approved-index wheel acquisition with pinned SHA-256 verification, exact wheel metadata identity, bounded ZIP/`RECORD` inspection and explicit lexical Python flow rules, wired into `zoli inspect` for PyPI wheels. Guarded pip, uv/poetry/pipx and Phase 4 remain open.
+
+Environment: Linux x86_64, Rust/Cargo 1.98.0 (pinned toolchain, installed for this run), Node v24.22.1, npm 10.9.4. Commands ran sequentially with `CARGO_BUILD_JOBS=1`, `RUST_TEST_THREADS=1` and `nice -n 15`; `systemd-run --user` was unavailable on this machine (no user bus), so no hard CPU cap is claimed. No new dependency was added: the ZIP reader is hand-rolled on the existing `flate2`, and `sha2`/`hex` were already in the workspace lockfile.
+
+| Check | Executed result |
+| --- | --- |
+| `cargo test -p zoli-inspect --test wheel` | **9 passed**: benign wheel with exact metadata/entry points, Python flow rules with located evidence and no source-value leakage, benign Python, filename/`METADATA`/`WHEEL` identity mismatches, `RECORD` tampering/missing/extra rows, traversal/absolute/duplicate/symlink/encrypted/unsupported-compression/truncated/trailing-data ZIP refusals, native/bytecode/script/nested-archive coverage gaps, executable `.pth` finding, zip-bomb ratio and resource limits, data-descriptor verification |
+| `cargo test -p zoli-proxy` | **8 passed** (4 new): SHA-256 pin matching, exact hash-bound simple-index link selection including yanked/wrong-hash/absent refusals, unapproved index and URL-credential refusal, host-scoped netrc credentials |
+| `cargo test -p zoli-cli --test wheel_inspect --test registry` | **6 passed** (2 new): CLI wheel inspection through the worker with warn/CI-block policy, exact audit agreement, wrong-pin runtime error and source-distribution usage refusal; controlled-HTTPS acquisition from an approved index to an approved artifact host, with wrong-pin, oversized-body and unapproved-origin refusals |
+| `cargo clippy -p zoli-inspect -p zoli-proxy -p zoli-cli --all-targets --locked -- -D warnings` | Passed after fixing two lints in the new code |
+| `cargo fmt --all` | Applied; formatting is clean |
+| `cargo test --workspace --locked` | **187 passed, 0 failed, 1 ignored** (the manual timing baseline), including the real-npm guard and ad-hoc suites on this machine's Node/npm |
+
+Limits of this evidence: all wheels and indexes are synthetic or controlled-local fixtures; no live PyPI download, real-world wheel corpus, hosted CI, macOS run or `make ci` (which also needs Go fixture provenance and cargo-deny) was executed in this pass. Python analysis is bounded lexical flow, not an AST or import graph, and native/bytecode content refuses completion, so many real platform wheels will be incomplete by design until a later gate decides otherwise.
+
 ## Phase 2 completion — 20 November 2026
 
 Phase 2's supported npm guard was completed and validated locally on Linux x86_64. The environment was Rust/Cargo 1.98.0, Node v22.23.1, npm 10.9.8 and Docker 29.9.1. Heavy commands ran sequentially through the approved 50%-of-one-core cgroup quota with one compiler/test worker and low scheduling priority.

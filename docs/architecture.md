@@ -1,6 +1,6 @@
 # Architecture
 
-Updated: 20 November 2026 (Asia/Kolkata). Phase 1 assessment and Phase 2's supported npm guard are implemented and validated locally. The supported guard uses an approved-cache design; the proxy flow remains deferred.
+Updated: 16 December 2026 (Asia/Kolkata). Phase 1 assessment and Phase 2's supported npm guard are implemented and validated locally. The supported guard uses an approved-cache design; the proxy flow remains deferred.
 
 ## Implemented locked install flow
 
@@ -76,7 +76,7 @@ The guarded paths use this assessment before npm starts. Known blocked or too-yo
 | `zoli-intel` | — | Envelope and artifact verification, delta application, fixed-wire serializer, records hash, cache, query and matching | Phase 1 |
 | `zoli-policy` | `zoli-intel`, `zoli-inspect` | Immutable-evidence decisions, one-hour freshness bound, suspicious/CI and completeness rules | Phase 1; guard adds the configured publish-age floor |
 | `zoli-proxy` | `zoli-intel` | Approved registry acquisition, scoped credentials, redirects, integrity | Phase 1; interception listener/CA remain deferred |
-| `zoli-pms` | `zoli-intel` | Package-manager identification and exact npm lockfile inventory | Phase 1; Python adapters later |
+| `zoli-pms` | `zoli-intel` | Package-manager identification, npm lockfile inventory, strict pip requirements, Poetry project/lock reading and Python selection accounting | Phase 1; Python in Phase 3 |
 | `zoli-inspect` | `zoli-intel` | Bounded archives, Oxc AST, versioned local evidence and coverage; no sockets or package execution | Phase 1 |
 | `zoli-shell` | `zoli-pms` | rc-file blocks for bash, zsh and fish; PATH shim directory; uninstall | Phase 2 (shell), Phase 4 (CI) |
 | `zoli-cli` | all | The `zoli` binary | Phase 0 (surface) |
@@ -89,7 +89,7 @@ The user selected [Ratatui](https://ratatui.rs/) for Zoli's TUI on 30 October 20
 
 ## Python adapter foundation
 
-[Phase 3](phase3-python.md) now exposes PyPI feed-only checks with concrete Go-compatible comparison, exact/event/constraint matching and optional artifact SHA-256 selectors. Version parsing and interval construction are separate modules; bounded work refuses before a partial verdict can be released. Go feed semantics are kept separate from pip input grammar. A separate `zoli-pms::requirements` reader inventories a strict hash-pinned pip subset without executing Python, following includes or resolving dependencies. Its `complete_pins()` accessor refuses any input gap; this is file completeness, not a transitive dependency or installation approval. Python artifact inspection and installer execution retain their own acceptance gates.
+[Phase 3](phase3-python.md) now exposes PyPI feed-only checks with concrete Go-compatible comparison, exact/event/constraint matching and optional artifact SHA-256 selectors. Version parsing and interval construction are separate modules; bounded work refuses before a partial verdict can be released. Go feed semantics are kept separate from pip input grammar. A separate `zoli-pms::requirements` reader inventories a strict hash-pinned pip subset without executing Python, following includes or resolving dependencies. Its `complete_pins()` accessor refuses any input gap; this is file completeness, not a transitive dependency or installation approval. Wheel acquisition from approved indexes, bounded wheel inspection and complete dependency selection are implemented (Phase 3 milestones 2–3): `zoli-pms::selection` accounts for `Requires-Dist`, extras, markers and target interpreter/platform agreement over an exact pinned set, using PEP 440 selection semantics (`zoli-intel::pep440`) kept separate from Go feed matching, and `zoli select` exposes it over local wheels. Guarded pip execution is implemented (milestone 4): `zoli wrap pip -- install -r requirements.txt` assesses the complete hash-pinned set against the target probed from pip's interpreter, then runs pip offline from a private approved wheelhouse after a final recheck. The uv, Poetry and pipx adapters (milestone 5) reuse that core: uv and pipx run offline against the wheelhouse with sanitised config/cache/environment (pipx via its uv backend only), and Poetry runs in a private staging copy whose only source is a loopback index serving the approved bytes, with the lock content-hash recomputed (`zoli-pms::poetry`).
 
 ## Commands
 
@@ -101,10 +101,15 @@ The user selected [Ratatui](https://ratatui.rs/) for Zoli's TUI on 30 October 20
 | `zoli check --eco npm\|PyPI --name X --ver Y [--sha256 HASH]` | One verdict and decision from the verified cache | 1 |
 | `zoli update` | Fetch, verify and atomically store the latest publication | 1 |
 | `zoli status` | Cache sequence, record count, freshness and source state | 1 |
-| `zoli inspect <archive> --eco npm --name X --ver Y` | Local artifact inspection only, optional `--integrity` | 1 |
+| `zoli inspect <archive> --eco npm\|PyPI --name X --ver Y` | Local npm tar/tgz or PyPI wheel inspection only, optional `--integrity`/`--sha256` | 1 (npm), 3 (wheel) |
 | `zoli scan --lockfile <path> [--npmrc <trusted-file>]` | Aggregate feed, graph, acquisition and local inspection | 1 |
+| `zoli select --python-full-version V --sys-platform S --platform-machine M --platform-tag T [--root name[extra]] [--requirements file] wheel…` | Complete Python dependency-selection accounting over local wheels; no feed check or installation | 3, implemented |
+| `zoli wrap pip -- install -r requirements.txt [--target DIR]` | Complete hash-pinned assessment, private approved wheelhouse, release recheck, then pip offline | 3, implemented |
+| `zoli wrap uv -- pip install -r requirements.txt [--target DIR\|--python PATH\|--system]` | Same assessment, then uv offline against the wheelhouse | 3, implemented |
+| `zoli wrap poetry -- install --no-root [--venv PATH]` | Locked-set assessment, then Poetry in private staging against a loopback approved index | 3, implemented |
+| `zoli wrap pipx -- install name==version -r requirements.txt` | Same assessment, then pipx (uv backend) confined to the wheelhouse | 3, implemented |
 | `zoli shims install\|uninstall (--shell <sh> \| --ci)` | Install or remove shell shims, or PATH shims for CI | 2 (shell), 4 (CI) |
-| `zoli doctor` | Check feed, npm 10, permissions, audit, shim/PATH and project prerequisites | 2 |
+| `zoli doctor` | Check feed, npm 10, pip, uv/poetry/pipx, permissions, audit, shim/PATH and project prerequisites | 2–3 |
 
 ## Exit codes
 

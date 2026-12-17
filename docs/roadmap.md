@@ -1,6 +1,6 @@
 # Roadmap
 
-Updated: 20 November 2026 (Asia/Kolkata). [Progress](progress.md) records capability status; [validation](validation.md) records executed checks. Phase 2's supported npm guard is now implemented and locally validated, including locked `ci`, ad-hoc `install`, `npx`, shell/PATH shims and `doctor`. Healthy deployed-feed acceptance remains an operational gate; hosted Linux/macOS CI passed for the implementation ([run](https://github.com/vyusec/zoli/actions/runs/44621477457)). `serve` and non-npm managers remain explicitly unsupported.
+Updated: 17 December 2026 (Asia/Kolkata). [Progress](progress.md) records capability status; [validation](validation.md) records executed checks. Phase 2's supported npm guard is now implemented and locally validated, including locked `ci`, ad-hoc `install`, `npx`, shell/PATH shims and `doctor`. Healthy deployed-feed acceptance remains an operational gate; hosted Linux/macOS CI passed for the implementation ([run](https://github.com/vyusec/zoli/actions/runs/44621477457)). `serve` and non-npm managers remain explicitly unsupported.
 
 ## Locked decisions
 
@@ -25,8 +25,8 @@ The user authorized beginning [Phase 3](phase3-python.md) on 30 October after th
 | 0 — Baseline | Workspace, ADRs, pinned toolchain, CI, docs | Dated baseline; build and CI green | Complete since 16 October; local revalidation passed before Phase 1; original [hosted run](https://github.com/vyusec/zoli/actions/runs/38869463032) |
 | 1 — Decision core and package assessment | Verified feed, npm inventory/acquisition, local inspection, policy, audit and CLI | Local conformance, trust/recovery, inventory, artifact and aggregate gates; shared deployed feed comparison | Implementation/local checks complete. Live gate explicitly deferred; no new hosted run claimed |
 | 2 — npm guard | Guarded `npm ci`, `npm install`, `npx`, quarantine until decision, 24-hour minimum age, block UX, shell/PATH shims and `doctor` | Real npm direct/transitive, lockfile, ad-hoc and npx tests plus the warm-cache Docker gate; unapproved bytes never released; normal output preserved | **Complete for npm (20 November 2026).** Hosted Linux/macOS CI green; `serve`, non-npm managers and healthy deployed-feed operation remain outside this gate |
-| 3 — Python guard | pip/uv/poetry/pipx adapters and PEP 440 parity | Real pip and relisted-package gate | Matching/input milestone (20% checklist): Go-compatible comparison/constraints, exact/event checks and hardened pinned-input reader; Python installation remains gated |
-| 4 — Install/CI | Checksum-pinned installer, CI PATH shims, release matrix and uninstall | Static Linux musl, x86_64/arm64 macOS releases and recipe gates | Not started |
+| 3 — Python guard | pip/uv/poetry/pipx adapters and PEP 440 parity | Real pip and relisted-package gate | **Complete locally (16 December 2026):** Go-compatible comparison/constraints, hardened pinned-input reader, approved-index wheel acquisition, bounded ZIP/RECORD/Python inspection, complete dependency selection, and guarded pip, uv, Poetry and pipx installation with real-tool gates |
+| 4 — Install/CI | Checksum-pinned installer, CI PATH shims, release matrix and uninstall | Static Linux musl, x86_64/arm64 macOS releases and recipe gates | **Implemented, locally validated and heavy-tested (16–17 December 2026)** for the Linux musl target, installer (102 checks), uninstall, CI recipe, usability and performance; the hosted release workflow and macOS release builds remain unexecuted until a human pushes `release.yaml` (local-only, not on PR #1) and a tag. See [install.md](install.md) |
 | 5 — Hardening | Rotation/recovery and extended resource/freshness abuse checks | Trust regression suite and failure-path evidence | Not started; Phase 1 already enforces initial freshness, storage and resource bounds |
 
 On-demand assessment does not establish installation protection. Phases 2–5 keep their own acceptance gates.
@@ -62,7 +62,7 @@ The generator overlays development-only Go code and an in-memory transport seam 
 1. Repeat the shared-feed comparison after homelab source health is repaired, including broader queries and correction/withdrawal replay.
 2. Observe hosted CI for these changes before relying on new macOS behavior.
 3. Extend guarded installation to other package managers only after each adapter has equivalent resolution, cache and bypass tests.
-4. Continue [Phase 3](phase3-python.md) with wheel inspection, complete dependency selection and a guarded pip path; keep heavy local work capped at half of one CPU core.
+4. Phases 3 and 4 are complete locally and heavy-tested; a human must push `.github/workflows/release.yaml` (the GitHub App cannot), then push and tag to execute the hosted release workflow (including macOS release builds), and close the healthy deployed-feed gate. Keep heavy local work sequential and low-priority.
 5. Profile representative real projects before indexes, bounded concurrency, incremental scans or result caching. A future faster mode must disclose omissions and retain trust, integrity and policy checks.
 
 ## Open questions

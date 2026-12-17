@@ -326,3 +326,347 @@ impl Drop for Server {
         }
     }
 }
+
+// ---- Python adapter fixtures (Phase 3 milestones 4-5) ----
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in files {
+        let offset = out.len() as u32;
+        let crc = crc32(data);
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+        central.extend_from_slice(b"PK\x01\x02");
+        central.extend_from_slice(&((3u16 << 8) | 20).to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&(0o100644u32 << 16).to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let cd_offset = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+/// Synthetic wheel with an optional console entry point.
+pub fn py_wheel(name: &str, source: &str, metadata_extra: &str, entry: Option<&str>) -> Vec<u8> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::Sha256;
+    let dist_info = format!("{name}-1.0.dist-info");
+    let metadata = format!("Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n{metadata_extra}");
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        (format!("{name}/__init__.py"), source.as_bytes().to_vec()),
+        (format!("{dist_info}/METADATA"), metadata.into_bytes()),
+        (
+            format!("{dist_info}/WHEEL"),
+            b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n".to_vec(),
+        ),
+    ];
+    if let Some(entry) = entry {
+        files.push((
+            format!("{dist_info}/entry_points.txt"),
+            format!("[console_scripts]\n{entry} = {name}:main\n").into_bytes(),
+        ));
+    }
+    let mut record = String::new();
+    for (path, data) in &files {
+        record.push_str(&format!(
+            "{path},sha256={},{}\n",
+            URL_SAFE_NO_PAD.encode(Sha256::digest(data)),
+            data.len()
+        ));
+    }
+    record.push_str(&format!("{dist_info}/RECORD,,\n"));
+    files.push((format!("{dist_info}/RECORD"), record.into_bytes()));
+    let refs: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, d)| (n.as_str(), d.as_slice()))
+        .collect();
+    stored_zip(&refs)
+}
+
+pub fn py_digest(bytes: &[u8]) -> String {
+    use sha2::Sha256;
+    hex::encode(Sha256::digest(bytes))
+}
+
+pub struct PyIndexState {
+    pub files: BTreeMap<String, Vec<u8>>,
+    pub age_hours: i64,
+    pub yanked: std::collections::BTreeSet<String>,
+    pub listed_digest: BTreeMap<String, String>,
+    pub on_download: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+pub type PyShared = Arc<Mutex<PyIndexState>>;
+
+pub fn py_state(files: BTreeMap<String, Vec<u8>>) -> PyShared {
+    Arc::new(Mutex::new(PyIndexState {
+        files,
+        age_hours: 48,
+        yanked: Default::default(),
+        listed_digest: BTreeMap::new(),
+        on_download: None,
+    }))
+}
+
+/// Controlled HTTPS PEP 691 simple index over the synthetic wheels.
+pub fn py_index(state: PyShared) -> Server {
+    let self_state = state.clone();
+    Server::new(move |request| {
+        let path = request.split_whitespace().nth(1).unwrap().to_owned();
+        let mut state = state.lock().unwrap();
+        if let Some(filename) = path.strip_prefix("/packages/") {
+            if let Some(hook) = state.on_download.take() {
+                drop(state);
+                hook();
+                state = self_state.lock().unwrap();
+            }
+            return match state.files.get(filename) {
+                Some(bytes) => (200, vec![], bytes.clone()),
+                None => (404, vec![], vec![]),
+            };
+        }
+        let Some(project) = path
+            .strip_prefix("/simple/")
+            .and_then(|rest| rest.strip_suffix('/'))
+        else {
+            return (404, vec![], vec![]);
+        };
+        let stamp = (time::OffsetDateTime::now_utc() - time::Duration::hours(state.age_hours))
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        let mut entries = Vec::new();
+        for (filename, bytes) in &state.files {
+            if !filename.starts_with(&format!("{project}-")) {
+                continue;
+            }
+            let advertised = state
+                .listed_digest
+                .get(filename)
+                .cloned()
+                .unwrap_or_else(|| py_digest(bytes));
+            entries.push((
+                filename.clone(),
+                advertised,
+                state.yanked.contains(filename),
+            ));
+        }
+        if entries.is_empty() {
+            return (404, vec![], vec![]);
+        }
+        let files: Vec<Value> = entries
+            .into_iter()
+            .map(|(filename, advertised, yanked)| {
+                json!({
+                    "filename": filename,
+                    "url": format!("../../packages/{filename}"),
+                    "hashes": {"sha256": advertised},
+                    "yanked": yanked,
+                    "upload-time": stamp,
+                })
+            })
+            .collect();
+        (
+            200,
+            vec![],
+            serde_json::to_vec(&json!({
+                "meta": {"api-version": "1.0"},
+                "name": project,
+                "files": files,
+            }))
+            .unwrap(),
+        )
+    })
+}
+
+/// fixture (entry point, depends on child), child, devtool, plug.
+pub fn py_standard_files() -> BTreeMap<String, Vec<u8>> {
+    BTreeMap::from([
+        (
+            "fixture-1.0-py3-none-any.whl".into(),
+            py_wheel(
+                "fixture",
+                "import child\nVALUE = 'approved'\n\ndef main():\n    print('hello from fixture')\n",
+                "Requires-Python: >=3.9\nRequires-Dist: child>=1\n",
+                Some("fixture-tool"),
+            ),
+        ),
+        (
+            "child-1.0-py3-none-any.whl".into(),
+            py_wheel("child", "VALUE = 'child'\n", "", None),
+        ),
+        (
+            "devtool-1.0-py3-none-any.whl".into(),
+            py_wheel("devtool", "VALUE = 'devtool'\n", "", None),
+        ),
+        (
+            "plug-1.0-py3-none-any.whl".into(),
+            py_wheel("plug", "VALUE = 'plug'\n", "", None),
+        ),
+    ])
+}
+
+pub fn py_configure(home: &Path, server: &Server) {
+    configure(home, |c| {
+        c["registries"] = json!({"pypi":[{
+            "url": server.origin,
+            "allow_private_network": true,
+            "ca_file": ca(),
+        }]})
+    });
+}
+
+pub fn py_requirements(project: &Path, files: &BTreeMap<String, Vec<u8>>, names: &[&str]) {
+    let mut text = String::new();
+    for name in names {
+        let filename = format!("{name}-1.0-py3-none-any.whl");
+        text.push_str(&format!(
+            "{name}==1.0 --hash=sha256:{}\n",
+            py_digest(&files[&filename])
+        ));
+    }
+    std::fs::write(project.join("requirements.txt"), text).unwrap();
+}
+
+/// Resolve a real tool the way the doctor subprocess sees it: the
+/// PATH `py_command` builds ($ZOLI_TEST_TOOLS_BIN first, then PATH),
+/// absolute entries only. Tools may come from PATH or from
+/// $ZOLI_TEST_TOOLS_BIN (a throwaway venv).
+pub fn py_tool_path(name: &str) -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("ZOLI_TEST_TOOLS_BIN") {
+        let candidate = Path::new(&dir).join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+pub fn py_tool_available(name: &str) -> bool {
+    py_tool_path(name).is_some()
+}
+
+/// (major, minor) from `<tool> --version`, parsed like doctor does.
+pub fn py_tool_version(name: &str) -> Option<(u64, u64)> {
+    let program = py_tool_path(name)?;
+    let output = Command::new(&program).arg("--version").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter(|part| part.matches('.').count() >= 2)
+        .find_map(|part| {
+            let mut fields = part.split('.');
+            Some((
+                fields.next()?.parse::<u64>().ok()?,
+                fields.next()?.parse::<u64>().ok()?,
+            ))
+        })
+}
+
+/// True when the tool is present at a version the guard supports
+/// (mirrors doctor's ranges). Adapter tests skip on unsupported
+/// versions too: a runner may ship e.g. Poetry 1.x or a newer uv
+/// than the guard accepts, and the guard correctly refuses those.
+pub fn py_tool_supported(name: &str) -> bool {
+    match (name, py_tool_version(name)) {
+        ("uv", Some((0, minor))) => (8..=13).contains(&minor),
+        ("poetry", Some((2, _))) => true,
+        ("pipx", Some((1, minor))) => minor >= 7,
+        _ => false,
+    }
+}
+
+pub fn py_command(home: &Path, project: &Path) -> Command {
+    let mut path_entries: Vec<PathBuf> = Vec::new();
+    if let Ok(dir) = std::env::var("ZOLI_TEST_TOOLS_BIN") {
+        path_entries.push(PathBuf::from(dir));
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        path_entries.extend(std::env::split_paths(&path));
+    }
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zoli"));
+    command
+        .current_dir(project)
+        .env_clear()
+        .env("HOME", home)
+        .env("ZOLI_HOME", home)
+        .env("PATH", std::env::join_paths(path_entries).unwrap());
+    command
+}
+
+pub fn py_audit(home: &Path) -> Vec<Value> {
+    std::fs::read_to_string(home.join("log/audit.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect()
+}
+
+pub fn py_import(target: &Path, module: &str) -> String {
+    let output = Command::new("python3")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("PYTHONPATH", target)
+        .args(["-c", &format!("import {module}; print({module}.VALUE)")])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}

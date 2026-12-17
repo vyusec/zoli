@@ -94,8 +94,30 @@ fn human(value: &Value) -> String {
             out.push_str(&format!("  {reason}\n"));
         }
     }
-    if let Some(report) = value.get("local_analysis").filter(|v| !v.is_null()) {
-        local(report, &mut out);
+    if let Some(selection) = value.get("selection") {
+        out.push_str(&format!(
+            "Selection: complete={}; {} distributions, {} dependency edges\n",
+            selection["complete"],
+            selection["selected"].as_array().map_or(0, Vec::len),
+            selection["edges"].as_array().map_or(0, Vec::len)
+        ));
+        for gap in selection["gaps"].as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "  Selection gap: {} ({}) {}\n",
+                gap["kind"].as_str().unwrap_or_default(),
+                gap["package"].as_str().unwrap_or_default(),
+                gap["detail"].as_str().unwrap_or_default()
+            ));
+        }
+    }
+    match value.get("local_analysis") {
+        Some(serde_json::Value::Array(reports)) => {
+            for report in reports {
+                local(report, &mut out);
+            }
+        }
+        Some(report) if !report.is_null() => local(report, &mut out),
+        _ => {}
     }
     if let Some(inventory) = value.get("inventory") {
         out.push_str(&format!(
@@ -111,15 +133,29 @@ fn human(value: &Value) -> String {
         }
     }
     for package in value["packages"].as_array().into_iter().flatten() {
+        // npm nodes nest identity under `package`; pip nodes are flat.
+        let (label, name, version) = if package.get("package").is_some() {
+            (
+                package["package"]["path"].as_str().unwrap_or_default(),
+                package["package"]["identity"]["name"]
+                    .as_str()
+                    .unwrap_or_default(),
+                package["package"]["identity"]["version"]
+                    .as_str()
+                    .unwrap_or_default(),
+            )
+        } else {
+            (
+                package["filename"].as_str().unwrap_or_default(),
+                package["name"].as_str().unwrap_or_default(),
+                package["version"].as_str().unwrap_or_default(),
+            )
+        };
         out.push_str(&format!(
             "\n{}: {}@{} — {}\n",
-            package["package"]["path"].as_str().unwrap_or_default(),
-            package["package"]["identity"]["name"]
-                .as_str()
-                .unwrap_or_default(),
-            package["package"]["identity"]["version"]
-                .as_str()
-                .unwrap_or_default(),
+            label,
+            name,
+            version,
             package["decision"]["action"]
                 .as_str()
                 .unwrap_or("incomplete")

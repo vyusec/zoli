@@ -40,7 +40,7 @@ impl Status {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct Check {
     name: &'static str,
     status: Status,
@@ -199,6 +199,14 @@ fn private_mode(path: &Path) -> bool {
 }
 
 fn audit_check(doctor: &mut Doctor, home: &Path) {
+    if !home.exists() {
+        doctor.push(
+            "audit",
+            Status::Skip,
+            "cannot be checked until the Zoli home exists",
+        );
+        return;
+    }
     let path = home.join("log/audit.jsonl");
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
@@ -394,12 +402,13 @@ fn config_check(doctor: &mut Doctor, home: &Path) -> Option<config::Config> {
     }
 }
 
-fn npm_check(doctor: &mut Doctor, home: &Path, zoli_home: &Path) {
+fn npm_check(home: &Path, zoli_home: &Path) -> Vec<Check> {
+    let mut doctor = Doctor::new();
     let shim_directory = zoli_shell::ci_directory(zoli_home);
     let npm = executable("npm", Some(&shim_directory));
     let Some(npm) = npm else {
         doctor.push("npm", Status::Fail, "npm is not on an absolute PATH entry");
-        return;
+        return doctor.checks;
     };
     match npm_version(&npm, home) {
         Ok(version) if version.starts_with("10.") => doctor.push(
@@ -429,7 +438,7 @@ fn npm_check(doctor: &mut Doctor, home: &Path, zoli_home: &Path) {
         "path",
         if shadows { Status::Ok } else { Status::Warn },
         if shadows {
-            "CI PATH shims precede the real npm".to_owned()
+            "CI PATH shims precede the real package managers".to_owned()
         } else {
             format!(
                 "CI PATH shims are not active; prepend {} to PATH for scripts and CI",
@@ -437,6 +446,137 @@ fn npm_check(doctor: &mut Doctor, home: &Path, zoli_home: &Path) {
             )
         },
     );
+    doctor.checks
+}
+
+fn pip_check(home: &Path, zoli_home: &Path) -> Vec<Check> {
+    let mut doctor = Doctor::new();
+    let shim_directory = zoli_shell::ci_directory(zoli_home);
+    let Some(pip) = executable("pip", Some(&shim_directory)) else {
+        doctor.push("pip", Status::Fail, "pip is not on an absolute PATH entry");
+        return doctor.checks;
+    };
+    let output = Command::new(&pip)
+        .arg("--version")
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("PIP_CONFIG_FILE", "/dev/null")
+        .env("PIP_DISABLE_PIP_VERSION_CHECK", "1")
+        .output();
+    let version = output.ok().and_then(|output| {
+        output.status.success().then(|| {
+            String::from_utf8_lossy(&output.stdout)
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_owned()
+        })
+    });
+    match version {
+        Some(version)
+            if version
+                .split('.')
+                .next()
+                .and_then(|major| major.parse::<u64>().ok())
+                .is_some_and(|major| (23..=26).contains(&major)) =>
+        {
+            doctor.push(
+                "pip",
+                Status::Ok,
+                format!("{} (pip {version})", pip.display()),
+            )
+        }
+        Some(version) => doctor.push(
+            "pip",
+            Status::Fail,
+            format!(
+                "{} reports pip {version}; the install guard supports pip 23-26",
+                pip.display()
+            ),
+        ),
+        None => doctor.push(
+            "pip",
+            Status::Fail,
+            format!("{}: pip --version failed", pip.display()),
+        ),
+    }
+    doctor.checks
+}
+
+/// Optional Python adapters: missing tools skip, unsupported versions
+/// warn (the guard refuses them), supported versions are ok. pipx
+/// additionally needs uv for its guarded backend.
+fn python_adapter_check(home: &Path, zoli_home: &Path) -> Vec<Check> {
+    let mut doctor = Doctor::new();
+    let shim_directory = zoli_shell::ci_directory(zoli_home);
+    let uv_present = executable("uv", Some(&shim_directory)).is_some();
+    for (name, supported) in [
+        ("uv", "uv 0.8-0.13"),
+        ("poetry", "Poetry 2.x"),
+        ("pipx", "pipx 1.7-1.x with uv backend"),
+    ] {
+        let Some(program) = executable(name, Some(&shim_directory)) else {
+            doctor.push(name, Status::Skip, format!("{name} is not installed"));
+            continue;
+        };
+        let output = Command::new(&program)
+            .arg("--version")
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .output();
+        let text = output.ok().and_then(|output| {
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        });
+        let version = text.as_deref().and_then(|text| {
+            text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .filter(|part| part.matches('.').count() >= 2)
+                .find_map(|part| {
+                    let mut fields = part.split('.');
+                    Some((
+                        fields.next()?.parse::<u64>().ok()?,
+                        fields.next()?.parse::<u64>().ok()?,
+                    ))
+                })
+        });
+        let ok = match (name, version) {
+            ("uv", Some((0, minor))) => (8..=13).contains(&minor),
+            ("poetry", Some((2, _))) => true,
+            ("pipx", Some((1, minor))) => minor >= 7 && uv_present,
+            _ => false,
+        };
+        match (ok, text) {
+            (true, Some(text)) => {
+                doctor.push(name, Status::Ok, format!("{} ({text})", program.display()))
+            }
+            (false, Some(text)) if name == "pipx" && !uv_present => doctor.push(
+                name,
+                Status::Warn,
+                format!(
+                    "{} ({text}); guarded pipx also requires uv on PATH",
+                    program.display()
+                ),
+            ),
+            (_, Some(text)) => doctor.push(
+                name,
+                Status::Warn,
+                format!(
+                    "{} reports {text}; the install guard supports {supported}",
+                    program.display()
+                ),
+            ),
+            (_, None) => doctor.push(
+                name,
+                Status::Warn,
+                format!("{}: {name} --version failed", program.display()),
+            ),
+        }
+    }
+    doctor.checks
 }
 
 fn shim_check(doctor: &mut Doctor, home: &Path, zoli_home: &Path) {
@@ -553,15 +693,28 @@ pub fn run(cli: &Cli) -> Result<u8> {
     let mut doctor = Doctor::new();
     let home = config::Config::home().unwrap_or_else(|_| PathBuf::from("<unset>"));
     let user_home = std::env::var_os("HOME").map(PathBuf::from);
-    if home == Path::new("<unset>") || !home.exists() {
+    if home == Path::new("<unset>") {
         doctor.push(
             "home",
             Status::Fail,
-            format!("Zoli home does not exist: {}", home.display()),
+            "HOME and ZOLI_HOME are both unset; set one so zoli can find its config, cache and audit log",
         );
         return doctor.finish(cli, home);
     }
-    doctor.push("home", Status::Ok, home.display().to_string());
+    if !home.exists() {
+        // Keep going: a fresh user should see every blocker (config,
+        // feed, tools, shims) in one run, not just the missing home.
+        doctor.push(
+            "home",
+            Status::Fail,
+            format!(
+                "Zoli home does not exist: {}; run the installer with --feed-url/--feed-key, or create it and write config.json with a pinned feed URL/key (see docs/install.md)",
+                home.display()
+            ),
+        );
+    } else {
+        doctor.push("home", Status::Ok, home.display().to_string());
+    }
     let config = config_check(&mut doctor, &home);
     if let Some(config) = &config {
         if let Err(error) = feed_check(&mut doctor, cli, &home, config) {
@@ -584,7 +737,33 @@ pub fn run(cli: &Cli) -> Result<u8> {
     }
     audit_check(&mut doctor, &home);
     let npm_home = user_home.as_deref().unwrap_or(&home);
-    npm_check(&mut doctor, npm_home, &home);
+    // Tool version probes are independent subprocesses (Poetry and pip
+    // each take hundreds of milliseconds); run them concurrently and
+    // keep the report order deterministic.
+    let (npm_checks, pip_checks, adapter_checks) = std::thread::scope(|scope| {
+        let npm = scope.spawn(|| npm_check(npm_home, &home));
+        let pip = scope.spawn(|| pip_check(npm_home, &home));
+        let adapters = scope.spawn(|| python_adapter_check(npm_home, &home));
+        // A panicked probe must fail closed, never silently drop its
+        // checks from the report.
+        let collect = |joined: std::thread::Result<Vec<Check>>, name: &'static str| {
+            joined.unwrap_or_else(|_| {
+                vec![Check {
+                    name,
+                    status: Status::Fail,
+                    detail: "doctor probe failed unexpectedly".to_owned(),
+                }]
+            })
+        };
+        (
+            collect(npm.join(), "npm"),
+            collect(pip.join(), "pip"),
+            collect(adapters.join(), "uv"),
+        )
+    });
+    doctor.checks.extend(npm_checks);
+    doctor.checks.extend(pip_checks);
+    doctor.checks.extend(adapter_checks);
     shim_check(&mut doctor, user_home.as_deref().unwrap_or(&home), &home);
     doctor.finish(cli, home)
 }
